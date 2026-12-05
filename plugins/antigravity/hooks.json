@@ -1,0 +1,26 @@
+{
+  "nextrefuel": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": ".\\run.cmd hook gemini || sh ./run.sh hook gemini",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ".\\run.cmd hook gemini || sh ./run.sh hook gemini",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": ".\\run.cmd hook gemini || sh ./run.sh hook gemini",
+        "timeout": 5
+      }
+    ]
+  }
+}

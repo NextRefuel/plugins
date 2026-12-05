@@ -1,0 +1,9 @@
+{
+  "name": "nextrefuel",
+  "version": "0.3.5",
+  "description": "Follow your Claude Code quota usage on your phone. Sends only percentages, reset times and token totals; never conversations, files or project names.",
+  "author": { "name": "NextRefuel" },
+  "homepage": "https://nextrefuel.dev",
+  "repository": "https://github.com/NextRefuel/plugins",
+  "keywords": ["usage", "quota", "rate-limits", "widget"]
+}

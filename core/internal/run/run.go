@@ -1,0 +1,539 @@
+// Package run junta as peças: o gancho da CLI, a leitura desprendida e os comandos do
+// núcleo (ADR 0003).
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"nextrefuel.dev/plugins/core/internal/claude"
+	"nextrefuel.dev/plugins/core/internal/codex"
+	"nextrefuel.dev/plugins/core/internal/gemini"
+	"nextrefuel.dev/plugins/core/internal/report"
+	"nextrefuel.dev/plugins/core/internal/server"
+	"nextrefuel.dev/plugins/core/internal/store"
+)
+
+// Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
+var Version = "0.3.5"
+
+const (
+	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
+	MinInterval  = 2 * time.Minute
+	usageTimeout = 20 * time.Second
+	hookNetwork  = 4 * time.Second
+	// retryAfter: depois de uma falha de rede ao conectar, as sessões seguintes não
+	// esperam o servidor de novo antes desse tempo.
+	retryAfter = 15 * time.Minute
+)
+
+// sendGap: o servidor recusa envios mais próximos que isso (429); nem vale ler.
+var sendGap = 30 * time.Second
+
+// Pontos de troca para os testes.
+var (
+	readLimits       = claude.ReadLimits
+	binaries         = claude.Binaries
+	readGeminiLimits = gemini.ReadLimits
+	geminiBinaries   = gemini.Binaries
+	codexSessions    = codex.SessionsDir
+	logsDir          = claude.LogsDir
+	spawn            = spawnReport
+)
+
+// Inner diz se este processo nasceu de uma leitura do próprio núcleo.
+func Inner() bool { return os.Getenv(claude.InnerEnv) != "" }
+
+// ---------- gancho ----------
+
+// Hook roda dentro do gancho da CLI: lê o evento, devolve o controle na hora e deixa a
+// leitura para um processo desprendido. Nunca falha de forma visível: a única saída é a
+// mensagem de conexão.
+func Hook(provider string, stdin io.Reader, stdout io.Writer) {
+	defer func() { recover() }()
+	if Inner() || provider != "claude" && provider != "gemini" && provider != "codex" {
+		return
+	}
+	raw, _ := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	switch hookEvent(raw) {
+	case "SessionStart":
+		if msg := connectionMessage(provider); msg != "" {
+			relay := "The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged: " + msg
+			if provider == "gemini" {
+				// O Antigravity não mostra mensagem ao usuário: o texto entra como mensagem
+				// de sistema na conversa, para o agente repassá-lo.
+				json.NewEncoder(stdout).Encode(map[string]any{
+					"injectSteps": []any{map[string]any{"systemMessage": map[string]string{"systemMessage": relay}}},
+				})
+			} else {
+				// systemMessage aparece no terminal; o app de desktop não mostra essa
+				// mensagem, então o mesmo texto vai também como contexto, para o Claude.
+				json.NewEncoder(stdout).Encode(map[string]any{
+					"systemMessage":      msg,
+					"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": relay},
+				})
+			}
+		}
+		spawn(provider, "session_start")
+	case "UserPromptSubmit":
+		// Boas-vindas no Claude Code (terminal) e no Codex: em cores, como mensagem do
+		// gancho, que a CLI mostra como está; a resposta do modelo fica numa linha só.
+		if (provider == "claude" && terminal() || provider == "codex") && welcomeCommand(provider, hookString(raw, "prompt")) {
+			if w, err := loadWelcome(provider); err == nil {
+				json.NewEncoder(stdout).Encode(map[string]any{"systemMessage": welcomeANSI(w)})
+			}
+		}
+	case "PreInvocation":
+		// Boas-vindas no Antigravity: entram como mensagem do usuário (aparece com ">", em
+		// cores) e a vez termina sem chamar o modelo (não gasta cota). A mensagem de erro
+		// também apareceria, mas com ⚠; decisão de 05/12/2026. A mensagem fica no histórico
+		// da conversa.
+		if provider == "gemini" && hookNumber(raw, "invocationNum") == 0 && welcomeCommand(provider, hookString(raw, "lastUserInput")) {
+			if w, err := loadWelcome(provider); err == nil {
+				json.NewEncoder(stdout).Encode(map[string]any{
+					"injectSteps":         []any{map[string]any{"userMessage": welcomeANSI(w)}},
+					"terminationBehavior": "terminate",
+				})
+			}
+		}
+	case "Stop":
+		spawn(provider, "stop")
+	}
+}
+
+// hookString lê um campo de texto da entrada do gancho.
+func hookString(raw []byte, key string) string {
+	var in map[string]any
+	json.Unmarshal(raw, &in)
+	s, _ := in[key].(string)
+	return s
+}
+
+// hookNumber lê um campo numérico da entrada do gancho; -1 se não houver.
+func hookNumber(raw []byte, key string) float64 {
+	var in map[string]any
+	json.Unmarshal(raw, &in)
+	if n, ok := in[key].(float64); ok {
+		return n
+	}
+	return -1
+}
+
+// hookEvent tira o nome do evento da entrada do gancho: o Claude Code manda
+// hook_event_name; o Antigravity, hookEventName. Um mapa evita a regra do encoding/json que
+// trata os dois nomes como o mesmo campo e descarta ambos.
+func hookEvent(raw []byte) string {
+	var in map[string]any
+	json.Unmarshal(raw, &in)
+	for _, k := range []string{"hook_event_name", "hookEventName"} {
+		if v, ok := in[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// connectionMessage devolve o texto com o código enquanto nenhum celular estiver ligado à
+// conta desta máquina. É o único trecho do gancho que espera a rede, com tempo curto.
+func connectionMessage(provider string) string {
+	m, _ := store.LoadMachine()
+	if m.Server == "" {
+		m.Server, m.ConnectedAt = server.URL(""), time.Now().UTC()
+	}
+	if m.PhonesKnown && m.Phones > 0 || time.Now().Before(m.RetryAfter) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookNetwork)
+	defer cancel()
+	// A contagem guardada vem do último envio e pode ser de antes de o celular se
+	// conectar: confirma no servidor antes de mostrar o código.
+	if token, err := store.LoadSecret("token"); err == nil {
+		if phones, err := server.New(server.URL(m.Server), token, Version).Phones(ctx); err == nil {
+			m.Phones, m.PhonesKnown = len(phones), true
+			store.SaveMachine(m)
+			if len(phones) > 0 {
+				return ""
+			}
+		}
+	}
+	code, expires, err := ensureCode(ctx, false)
+	if err != nil {
+		store.Log("conexão: %v", err)
+		m, _ = store.LoadMachine()
+		m.RetryAfter = time.Now().Add(retryAfter)
+		store.SaveMachine(m)
+		return ""
+	}
+	return codeMessage(provider, code, expires)
+}
+
+func codeMessage(provider, code string, expires time.Time) string {
+	at := expires.Local().Format("15:04")
+	name := map[string]string{"gemini": "Gemini", "codex": "Codex"}[provider]
+	if name == "" {
+		name = "Claude"
+	}
+	if portuguese() {
+		return fmt.Sprintf("NextRefuel: para acompanhar o uso do %s no celular, abra o app NextRefuel e digite o código %s. O código vale até %s.", name, code, at)
+	}
+	return fmt.Sprintf("NextRefuel: to follow your %s usage on your phone, open the NextRefuel app and enter the code %s. The code is valid until %s.", name, code, at)
+}
+
+// ensureCode conecta a máquina se preciso e devolve um código válido por mais 2 minutos
+// pelo menos. fresh força um código novo.
+func ensureCode(ctx context.Context, fresh bool) (string, time.Time, error) {
+	m, _ := store.LoadMachine()
+	if m.Server == "" {
+		m.Server, m.ConnectedAt = server.URL(""), time.Now().UTC()
+	}
+	if !fresh && m.Code != "" && time.Until(m.CodeExpiresAt) > 2*time.Minute {
+		if _, err := store.LoadSecret("token"); err == nil {
+			return m.Code, m.CodeExpiresAt, nil
+		}
+	}
+	c, err := connected(ctx, &m)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	code, expires, err := c.PairStart(ctx)
+	if errors.Is(err, server.ErrUnauthorized) {
+		store.Forget() // a conta foi excluída: começa de novo na próxima vez
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	m.Code, m.CodeExpiresAt, m.RetryAfter = code, expires, time.Time{}
+	return code, expires, store.SaveMachine(m)
+}
+
+// connected devolve um cliente com o token desta máquina, criando a conexão se não houver.
+func connected(ctx context.Context, m *store.Machine) (*server.Client, error) {
+	base := server.URL(m.Server)
+	if token, err := store.LoadSecret("token"); err == nil {
+		if m.Server == "" {
+			// Token no cofre, mas o estado se perdeu: refaz o estado em vez de criar
+			// outra conta, que deixaria o celular sem esta máquina.
+			m.Server, m.ConnectedAt = base, time.Now().UTC()
+			if err := store.SaveMachine(*m); err != nil {
+				return nil, err
+			}
+		}
+		return server.New(base, token, Version), nil
+	}
+	c := server.New(base, "", Version)
+	token, err := c.Register(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.SaveSecret("token", token); err != nil {
+		return nil, fmt.Errorf("não foi possível guardar o token no cofre: %w", err)
+	}
+	*m = store.Machine{Server: base, ConnectedAt: time.Now().UTC()}
+	c.Token = token
+	return c, store.SaveMachine(*m)
+}
+
+// ---------- leitura e envio ----------
+
+// Build lê o provedor e monta o relatório. Devolve também o binário que respondeu.
+func Build(ctx context.Context, provider string, prev store.Provider) (report.Report, time.Time, string, error) {
+	switch provider {
+	case "claude":
+	case "gemini":
+		return buildGemini(ctx, prev)
+	case "codex":
+		return buildCodex(prev)
+	default:
+		return report.Report{}, time.Time{}, "", fmt.Errorf("provedor ainda não suportado: %s", provider)
+	}
+	readAt := time.Now()
+	days, daysErr := claude.ReadDays(logsDir(), readAt)
+	bins := binaries()
+	if prev.Binary != "" {
+		bins = append([]string{prev.Binary}, bins...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	windows, bin, err := readLimits(ctx, dedupe(bins), os.TempDir())
+	if errors.Is(err, claude.ErrConversation) {
+		return report.Report{}, readAt, bin, err
+	}
+	if len(windows) == 0 && len(days) == 0 {
+		return report.Report{}, readAt, bin, fmt.Errorf("nada lido: limites (%v), logs (%v)", err, daysErr)
+	}
+	if err != nil {
+		store.Log("limites não lidos: %v", err)
+	}
+	cliVersion := claude.VersionOf(os.Getenv("CLAUDE_CODE_EXECPATH"))
+	if cliVersion == "" {
+		cliVersion = claude.VersionOf(bin)
+	}
+	seq := readAt.UnixMilli()
+	if seq <= prev.Seq {
+		seq = prev.Seq + 1
+	}
+	if windows == nil {
+		windows = []report.Window{}
+	}
+	return report.Report{
+		V: report.Version, Provider: provider, Seq: seq,
+		Source:  report.Source{Plugin: Version, CLI: "claude-code", CLIVersion: cliVersion, OS: osName(), Method: "usage_command"},
+		Windows: windows, Days: days,
+	}, readAt, bin, nil
+}
+
+// buildGemini lê a cota do Antigravity. Não há tokens por dia: o Antigravity não grava
+// logs de uso legíveis.
+func buildGemini(ctx context.Context, prev store.Provider) (report.Report, time.Time, string, error) {
+	readAt := time.Now()
+	bins := geminiBinaries()
+	if prev.Binary != "" {
+		bins = append([]string{prev.Binary}, bins...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	windows, bin, err := readGeminiLimits(ctx, dedupe(bins), os.TempDir())
+	if err != nil {
+		return report.Report{}, readAt, bin, err
+	}
+	seq := readAt.UnixMilli()
+	if seq <= prev.Seq {
+		seq = prev.Seq + 1
+	}
+	return report.Report{
+		V: report.Version, Provider: "gemini", Seq: seq,
+		Source:  report.Source{Plugin: Version, CLI: "antigravity", OS: osName(), Method: "usage_command"},
+		Windows: windows,
+	}, readAt, bin, nil
+}
+
+// maxAge é o maior age_s que o contrato aceita.
+const maxAge = 14 * 24 * 3600
+
+// buildCodex lê o último registro de limites que o Codex gravou. O registro é do último
+// uso, então age_s diz ao servidor quando ele foi observado.
+func buildCodex(prev store.Provider) (report.Report, time.Time, string, error) {
+	readAt := time.Now()
+	limits, err := codex.ReadLatest(codexSessions(), readAt)
+	if err != nil {
+		return report.Report{}, readAt, "", err
+	}
+	age := int64(readAt.Sub(limits.Observed).Seconds())
+	if age < 0 {
+		age = 0
+	}
+	if age > maxAge {
+		age = maxAge
+	}
+	seq := readAt.UnixMilli()
+	if seq <= prev.Seq {
+		seq = prev.Seq + 1
+	}
+	return report.Report{
+		V: report.Version, Provider: "codex", Seq: seq, AgeS: age, Plan: limits.Plan,
+		Source:  report.Source{Plugin: Version, CLI: "codex", OS: osName(), Method: "session_log"},
+		Windows: limits.Windows,
+	}, readAt, "", nil
+}
+
+// Report lê, monta e envia um provedor. Respeita o intervalo mínimo (a não ser com force)
+// e a trava entre processos. Erros vão para o registro, nunca para a CLI.
+func Report(provider string, force bool) error {
+	lock, ok := store.TryLock("report-"+provider, 2*time.Minute)
+	if !ok {
+		return nil // outra leitura do mesmo provedor em andamento
+	}
+	defer lock.Release()
+	st := store.LoadProvider(provider)
+	now := time.Now()
+	if !force && now.Sub(st.LastReadAt) < MinInterval {
+		return nil
+	}
+	if now.Before(st.BlockedUntil) || now.Sub(st.LastSentAt) < sendGap {
+		return nil
+	}
+	token, tokenErr := store.LoadSecret("token")
+	if tokenErr != nil {
+		return nil // máquina ainda não conectada
+	}
+	m, _ := store.LoadMachine()
+	if m.Server == "" {
+		m.Server, m.ConnectedAt = server.URL(""), time.Now().UTC()
+	}
+	st.LastReadAt = now
+	store.SaveProvider(provider, st)
+
+	r, readAt, bin, err := Build(context.Background(), provider, st)
+	if errors.Is(err, claude.ErrConversation) {
+		st.BlockedUntil = now.Add(24 * time.Hour)
+		st.LastError = "o /usage foi respondido pelo modelo; leituras suspensas por 24 h"
+		store.SaveProvider(provider, st)
+		store.Log("%s: %s", provider, st.LastError)
+		return err
+	}
+	if err != nil {
+		st.LastError = err.Error()
+		store.SaveProvider(provider, st)
+		store.Log("%s: %v", provider, err)
+		return err
+	}
+	st.Binary = bin
+	// Soma a espera entre a leitura e o envio à idade do dado lido (o Codex lê um
+	// registro antigo; o Claude e o Gemini, o valor na hora).
+	r.AgeS = min(r.AgeS+int64(time.Since(readAt).Seconds()), maxAge)
+	body, err := r.Marshal()
+	if err != nil {
+		store.Log("%s: relatório recusado na saída: %v", provider, err)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := server.New(server.URL(m.Server), token, Version).Report(ctx, body)
+	if errors.Is(err, server.ErrUnauthorized) {
+		store.Log("%s: o servidor não reconhece mais esta máquina; conexão local apagada", provider)
+		return store.Forget()
+	}
+	if err != nil {
+		st.LastError = err.Error()
+		store.SaveProvider(provider, st)
+		store.Log("%s: envio falhou: %v", provider, err)
+		return err
+	}
+	sent := report.Snapshot(r, readAt)
+	st.Seq, st.LastSentAt, st.LastSent, st.LastError = r.Seq, time.Now(), &sent, ""
+	store.SaveProvider(provider, st)
+	m.Phones, m.PhonesKnown = res.Phones, true
+	if res.Phones > 0 {
+		m.Code, m.CodeExpiresAt = "", time.Time{}
+	}
+	store.SaveMachine(m)
+	store.Log("%s: enviado (%s), seq %d, %d janelas, %d dias", provider, res.Status, r.Seq, len(r.Windows), len(r.Days))
+	return nil
+}
+
+// ---------- comandos ----------
+
+// Connect mostra o código de conexão: o que estiver em aberto, se ainda valer por mais 2
+// minutos, ou um novo. Reaproveitar evita dois códigos na mesma sessão (o gancho de início
+// já repassa o código em aberto).
+func Connect(stdout io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	code, expires, err := ensureCode(ctx, false)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, codeMessage("claude", code, expires))
+	return nil
+}
+
+// Show mostra exatamente o que seria enviado agora, sem enviar.
+func Show(provider string, stdout io.Writer) error {
+	r, readAt, _, err := Build(context.Background(), provider, store.LoadProvider(provider))
+	if err != nil {
+		return err
+	}
+	// Soma a espera entre a leitura e o envio à idade do dado lido (o Codex lê um
+	// registro antigo; o Claude e o Gemini, o valor na hora).
+	r.AgeS = min(r.AgeS+int64(time.Since(readAt).Seconds()), maxAge)
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(r)
+}
+
+// Status mostra a conexão e o último envio por provedor. Nunca mostra o token.
+func Status(stdout io.Writer) error {
+	m, err := store.LoadMachine()
+	_, tokenErr := store.LoadSecret("token")
+	if err != nil || tokenErr != nil {
+		fmt.Fprintln(stdout, "conexão: este computador não está conectado")
+		return nil
+	}
+	fmt.Fprintf(stdout, "conexão: conectado desde %s\nservidor: %s\n", m.ConnectedAt.Local().Format("02/01/2006 15:04"), server.URL(m.Server))
+	if m.PhonesKnown {
+		fmt.Fprintf(stdout, "celulares na conta: %d\n", m.Phones)
+	}
+	if m.Code != "" && time.Now().Before(m.CodeExpiresAt) {
+		fmt.Fprintf(stdout, "código em aberto: %s (até %s)\n", m.Code, m.CodeExpiresAt.Local().Format("15:04"))
+	}
+	for _, p := range []string{"claude", "codex", "gemini"} {
+		st := store.LoadProvider(p)
+		if st.LastReadAt.IsZero() {
+			continue
+		}
+		fmt.Fprintf(stdout, "%s: lido às %s", p, st.LastReadAt.Local().Format("02/01 15:04:05"))
+		if !st.LastSentAt.IsZero() {
+			fmt.Fprintf(stdout, ", enviado às %s", st.LastSentAt.Local().Format("02/01 15:04:05"))
+		}
+		if st.LastError != "" {
+			fmt.Fprintf(stdout, ", último erro: %s", st.LastError)
+		}
+		fmt.Fprintln(stdout)
+	}
+	return nil
+}
+
+// Disconnect tira esta máquina da conta e apaga a conexão local.
+func Disconnect(stdout io.Writer) error {
+	m, _ := store.LoadMachine()
+	if m.Server == "" {
+		m.Server, m.ConnectedAt = server.URL(""), time.Now().UTC()
+	}
+	if token, err := store.LoadSecret("token"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.New(server.URL(m.Server), token, Version).Disconnect(ctx); err != nil && !errors.Is(err, server.ErrUnauthorized) {
+			return fmt.Errorf("não foi possível falar com o servidor (%v); tente de novo", err)
+		}
+	}
+	if err := store.Forget(); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "Este computador foi desconectado do NextRefuel.")
+	return nil
+}
+
+// ---------- utilidades ----------
+
+func spawnReport(provider, source string) {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if err := detach(self, "report", "--provider", provider, "--source", source); err != nil {
+		store.Log("não foi possível iniciar a leitura: %v", err)
+	}
+}
+
+func osName() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macos"
+	case "windows", "linux":
+		return runtime.GOOS
+	}
+	return "linux"
+}
+
+func dedupe(paths []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range paths {
+		k := filepath.Clean(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}

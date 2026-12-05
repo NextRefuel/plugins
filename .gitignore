@@ -1,0 +1,2 @@
+# Os binários do núcleo (plugins/*/bin/) entram no repositório: o /plugin install copia o
+# repositório como está, sem etapa de compilação. Gere-os com ./build.sh antes do commit.

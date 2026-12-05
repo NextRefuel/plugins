@@ -1,0 +1,14 @@
+{
+  "description": "NextRefuel: reads your Claude Code usage when a session starts and after each reply, sends the numbers to your phone, and shows the welcome screen for /nextrefuel:init.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" hook claude", "timeout": 10 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" hook claude", "timeout": 10 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" hook claude", "timeout": 5 } ] }
+    ]
+  }
+}

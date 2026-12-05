@@ -1,0 +1,19 @@
+{
+  "name": "nextrefuel",
+  "interface": {
+    "displayName": "NextRefuel"
+  },
+  "plugins": [
+    {
+      "name": "nextrefuel",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

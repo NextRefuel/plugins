@@ -1,0 +1,149 @@
+// Package store cuida da pasta ~/.nextrefuel/: estado não secreto, trava entre plugins e
+// registro curto. O token da máquina fica no cofre do sistema (secret_*.go).
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"nextrefuel.dev/plugins/core/internal/report"
+)
+
+// Dir é a pasta do NextRefuel. NEXTREFUEL_HOME troca a pasta (testes).
+func Dir() string {
+	if d := os.Getenv("NEXTREFUEL_HOME"); d != "" {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".nextrefuel")
+}
+
+// Machine é o estado da conexão desta máquina. Nada aqui é secreto.
+type Machine struct {
+	Server        string    `json:"server"`
+	ConnectedAt   time.Time `json:"connected_at"`
+	Phones        int       `json:"phones"`         // celulares na conta, segundo o último envio
+	PhonesKnown   bool      `json:"phones_known"`   // já houve um envio que informou os celulares
+	Code          string    `json:"code,omitempty"` // código de conexão em aberto
+	CodeExpiresAt time.Time `json:"code_expires_at,omitempty"`
+	RetryAfter    time.Time `json:"retry_after,omitempty"` // não esperar o servidor antes disso
+}
+
+// Provider é o estado de leitura de um provedor nesta máquina.
+type Provider struct {
+	LastReadAt   time.Time    `json:"last_read_at"`
+	LastSentAt   time.Time    `json:"last_sent_at,omitempty"`
+	LastSent     *report.Sent `json:"last_sent,omitempty"`
+	Seq          int64        `json:"seq"`
+	Binary       string       `json:"binary,omitempty"` // o claude que respondeu ao /usage por último
+	BlockedUntil time.Time    `json:"blocked_until,omitempty"`
+	LastError    string       `json:"last_error,omitempty"`
+}
+
+func path(parts ...string) string { return filepath.Join(append([]string{Dir()}, parts...)...) }
+
+func load(file string, v any) error {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, v)
+}
+
+// save grava num arquivo temporário e troca de nome, para nunca deixar JSON pela metade.
+func save(file string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
+}
+
+func LoadMachine() (Machine, error) {
+	var m Machine
+	err := load(path("machine.json"), &m)
+	return m, err
+}
+
+func SaveMachine(m Machine) error { return save(path("machine.json"), m) }
+
+func LoadProvider(name string) Provider {
+	var p Provider
+	_ = load(path("state", name+".json"), &p)
+	return p
+}
+
+func SaveProvider(name string, p Provider) error { return save(path("state", name+".json"), p) }
+
+// Forget apaga a conexão local: token, estado da máquina e envios anteriores.
+func Forget() error {
+	errs := []error{DeleteSecret("token")}
+	for _, f := range []string{path("machine.json")} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	entries, _ := os.ReadDir(path("state"))
+	for _, e := range entries {
+		os.Remove(path("state", e.Name()))
+	}
+	return errors.Join(errs...)
+}
+
+// Lock é uma trava por arquivo entre processos (dois plugins ou dois ganchos ao mesmo
+// tempo). Uma trava com mais de stale é considerada abandonada.
+type Lock struct{ file string }
+
+func TryLock(name string, stale time.Duration) (*Lock, bool) {
+	file := path(name + ".lock")
+	os.MkdirAll(Dir(), 0o700)
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprint(f, os.Getpid())
+			f.Close()
+			return &Lock{file}, true
+		}
+		st, statErr := os.Stat(file)
+		if statErr != nil || time.Since(st.ModTime()) < stale {
+			return nil, false
+		}
+		os.Remove(file)
+	}
+	return nil, false
+}
+
+func (l *Lock) Release() { os.Remove(l.file) }
+
+// Log grava uma linha no registro, com rotação (5 arquivos de 256 KB). Nunca grava o
+// token, conversas ou caminhos de projeto: só o que o núcleo decide escrever.
+func Log(format string, args ...any) {
+	dir := path("log")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	file := filepath.Join(dir, "core.log")
+	if st, err := os.Stat(file); err == nil && st.Size() > 256*1024 {
+		for i := 4; i >= 1; i-- {
+			os.Rename(fmt.Sprintf("%s.%d", file, i), fmt.Sprintf("%s.%d", file, i+1))
+		}
+		os.Rename(file, file+".1")
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}

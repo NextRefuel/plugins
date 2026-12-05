@@ -1,0 +1,41 @@
+{
+  "description": "NextRefuel: lê a cota do Codex ao iniciar a sessão e ao fim de cada resposta, e envia os números ao seu celular.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/run.sh\" hook codex",
+            "commandWindows": "cmd /d /c \"%PLUGIN_ROOT%\\run.cmd\" hook codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/run.sh\" hook codex",
+            "commandWindows": "cmd /d /c \"%PLUGIN_ROOT%\\run.cmd\" hook codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/run.sh\" hook codex",
+            "commandWindows": "cmd /d /c \"%PLUGIN_ROOT%\\run.cmd\" hook codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

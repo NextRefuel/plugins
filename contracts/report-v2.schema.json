@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nextrefuel.dev/contracts/report-v2.schema.json",
+  "title": "NextRefuel: relatório v2 (ADR 0005)",
+  "description": "Um provedor por envio. Lista fixa de campos: qualquer outro faz o relatório ser recusado. Tempos relativos ao momento da leitura.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "provider", "seq", "age_s", "source", "windows"],
+  "properties": {
+    "v": { "const": 2 },
+    "provider": { "enum": ["claude", "gemini", "codex"] },
+    "seq": { "type": "integer", "minimum": 1, "description": "crescente por máquina e provedor; o núcleo usa o instante da leitura em milissegundos" },
+    "age_s": { "type": "integer", "minimum": 0, "maximum": 1209600, "description": "segundos entre a leitura e o envio" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plugin", "cli", "os", "method"],
+      "properties": {
+        "plugin": { "type": "string", "pattern": "^\\d{1,4}(\\.\\d{1,4}){1,3}([-+][0-9A-Za-z.-]{1,20})?$" },
+        "cli": { "enum": ["claude-code", "codex", "antigravity"] },
+        "cli_version": { "type": "string", "pattern": "^\\d{1,4}(\\.\\d{1,4}){1,3}([-+][0-9A-Za-z.-]{1,20})?$" },
+        "os": { "enum": ["windows", "macos", "linux"] },
+        "method": { "enum": ["hook_input", "statusline", "usage_command", "app_server", "session_log"] }
+      }
+    },
+    "windows": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z0-9_-]{1,40}$" },
+          "percent_used": { "type": "number", "minimum": 0, "maximum": 100, "description": "ausente se a leitura falhou" },
+          "resets_in_s": { "type": "integer", "minimum": 0, "maximum": 34560000, "description": "renovação = (chegada - age_s) + resets_in_s" },
+          "window_s": { "type": "integer", "minimum": 0, "maximum": 34560000 }
+        }
+      }
+    },
+    "days": {
+      "type": "array",
+      "maxItems": 14,
+      "description": "só no claude; datas no fuso da máquina",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["date", "tokens", "cache_read"],
+        "properties": {
+          "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "tokens": { "type": "integer", "minimum": 0, "description": "entrada + saída + escrita de cache" },
+          "cache_read": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "plan": { "enum": ["free", "pro", "max", "plus", "team", "business", "enterprise"] }
+  }
+}
