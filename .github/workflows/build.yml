@@ -1,0 +1,164 @@
+# Proves that the nextrefuel-core binaries committed under plugins/*/bin/ are built from
+# the source in this repository.
+#
+# - On every push and pull request to main: run the tests (on Windows), rebuild all 6
+#   binaries with build.sh (on Linux) and fail if any byte differs from the committed
+#   binaries or SHA256SUMS.
+# - On a version tag (v*): do the same check, then publish a GitHub Release with the 6
+#   binaries, a SHA256SUMS file and signed build provenance attestations.
+#
+# The build is reproducible: CGO_ENABLED=0, -trimpath, -buildvcs=false and an empty build
+# ID, with the exact Go version from the "go" line of go.mod. Any machine with that Go
+# version produces the same bytes.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+# Read-only by default. The release job asks for more, only for itself.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The tests run on Windows: two of them assume Windows behavior (DPAPI token storage
+    # and Windows paths) and do not pass on Linux yet.
+    name: Test
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from go.mod)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          test "$(go env GOVERSION)" = "go$(sed -n 's/^go \([0-9.]*\)$/\1/p' go.mod)"
+          go test ./...
+
+  verify:
+    # Rebuilding on Linux, while the committed binaries are built on Windows, also shows
+    # that the result does not depend on the build machine.
+    name: Check reproducible binaries
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from go.mod)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Use exactly the Go version in go.mod
+        # GOTOOLCHAIN=local stops Go from switching to another toolchain; the check below
+        # makes sure the installed one is the pinned one.
+        run: |
+          echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
+          want="go$(sed -n 's/^go \([0-9.]*\)$/\1/p' go.mod)"
+          have="$(GOTOOLCHAIN=local go env GOVERSION)"
+          echo "go.mod: $want, installed: $have"
+          test "$want" = "$have"
+
+      - name: Rebuild all binaries
+        run: sh build.sh
+
+      - name: Committed binaries and SHA256SUMS must match the rebuild
+        run: |
+          sha256sum -c SHA256SUMS
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::The committed binaries or SHA256SUMS do not match a rebuild from source. Run ./build.sh with the Go version in go.mod and commit the result."
+            git status --short
+            git diff --stat
+            exit 1
+          fi
+          echo "All committed binaries are byte-identical to the rebuild."
+
+  release:
+    name: Release with provenance
+    needs: [test, verify]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # create the GitHub Release
+      id-token: write      # sign the provenance attestations (Sigstore)
+      attestations: write  # store the attestations in this repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from go.mod)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Tag must match the core version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' core/internal/run/run.go)"
+          echo "tag: $TAG, core: v$version"
+          test "$TAG" = "v$version"
+
+      - name: Rebuild and compare with the committed binaries
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          test "$(go env GOVERSION)" = "go$(sed -n 's/^go \([0-9.]*\)$/\1/p' go.mod)"
+          sh build.sh
+          sha256sum -c SHA256SUMS
+          test -z "$(git status --porcelain)"
+
+      - name: Collect release files
+        # Release assets are the committed binaries under unique names. They are the same
+        # bytes as plugins/*/bin/<os>-<arch>/nextrefuel-core[.exe], so the attestations
+        # also verify the copies installed with the plugins.
+        run: |
+          mkdir dist
+          for dir in plugins/claude/bin/*/; do
+            target="$(basename "$dir")"
+            for f in "$dir"nextrefuel-core*; do
+              name="$(basename "$f")"
+              cp "$f" "dist/${name%.exe}-$target${name#nextrefuel-core}"
+            done
+          done
+          cd dist
+          sha256sum nextrefuel-core-* > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 6
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/nextrefuel-core-*
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes
