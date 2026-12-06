@@ -68,7 +68,7 @@ You can check the program in three ways:
 - **Release attestations.** Each version has a GitHub Release with the 6 programs, a `SHA256SUMS` file and a build provenance attestation signed by GitHub Actions, which links each program to the commit and workflow that built it. Check a release file, or the program the plugin downloaded (it is the same file), with the [GitHub CLI](https://cli.github.com/):
 
   ```
-  gh attestation verify ~/.nextrefuel/core/0.4.2/nextrefuel-core --repo NextRefuel/plugins
+  gh attestation verify ~/.nextrefuel/core/0.4.3/nextrefuel-core --repo NextRefuel/plugins
   ```
 
 ### What the hooks do

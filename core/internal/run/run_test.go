@@ -629,7 +629,7 @@ func TestOldServerIgnoresCode(t *testing.T) {
 	ageCode(t)
 	var out bytes.Buffer
 	Hook("claude", strings.NewReader(`{"hook_event_name":"UserPromptSubmit","prompt":"/nextrefuel:init"}`), &out)
-	w, err := loadWelcome("claude")
+	w, err := loadWelcome("claude", false)
 	if err != nil || !strings.Contains(out.String(), "ABCD-EFG2") || w.code != "ABCD-EFG2" || f.codes != 2 {
 		t.Fatalf("gancho %q, comando %q (%v), %d códigos", out.String(), w.code, err, f.codes)
 	}
@@ -711,5 +711,63 @@ func TestDeletedAccountShowsCodeOnNextSession(t *testing.T) {
 	Report("claude", true)
 	if out := hook(t, "SessionStart"); !strings.Contains(out, "ABCD-EFG") {
 		t.Fatalf("esperava o código na sessão seguinte, veio %q", out)
+	}
+}
+
+// Computador já conectado (por outro plugin): o init não gera código, diz que já está
+// conectado, por quê e quem vê o uso. "novo" ainda dá código para mais um celular.
+func TestWelcomeWhenAlreadyConnected(t *testing.T) {
+	f := setup(t)
+	f.phones = 1
+	hook(t, "SessionStart")
+	Report("claude", true) // o Claude Code já envia deste computador
+	codes := f.codes
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+
+	w, err := loadWelcome("gemini", false)
+	if err != nil || w.code != "" || len(w.phones) != 1 || f.codes != codes {
+		t.Fatalf("esperava tela de conectado sem código: %+v %v (%d códigos)", w, err, f.codes-codes)
+	}
+	ansi := welcomeANSI(w)
+	for _, want := range []string{"Este computador já está conectado", "O uso do Antigravity aparece", "o plugin do Claude Code já tinha conectado", "Nenhum celular novo ganhou acesso", "/nextrefuel:init novo"} {
+		if !strings.Contains(ansi, want) {
+			t.Errorf("faltou %q:\n%s", want, ansi)
+		}
+	}
+	if lines := strings.Split(ansi, "\n"); len(lines) != len(logo)+1 {
+		t.Errorf("a tela deveria caber ao lado do logo: %d linhas", len(lines))
+	}
+	md := welcomeMarkdown(w)
+	text := md[strings.LastIndex(md, "```")+3:] // o texto depois do bloco do logo
+	if strings.Contains(text, "``") || !strings.Contains(text, "`/nextrefuel:init novo`") {
+		t.Errorf("Markdown:\n%s", md)
+	}
+
+	another, err := loadWelcome("gemini", true)
+	if err != nil || another.code == "" || len(another.phones) != 0 {
+		t.Fatalf("\"novo\" deveria dar código: %+v %v", another, err)
+	}
+	if !anotherPhone("/nextrefuel:init novo") || !anotherPhone("$nextrefuel:init NEW") || anotherPhone("/nextrefuel:init") {
+		t.Error("reconhecimento do \"novo\"")
+	}
+}
+
+// Muitos celulares: a lista para em três e diz quantos faltam, para caber ao lado do logo.
+func TestWelcomeConnectedManyPhones(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	var phones []server.Phone
+	for i := 0; i < 5; i++ {
+		phones = append(phones, server.Phone{ID: fmt.Sprint(i), Name: fmt.Sprintf("Celular %d", i), ConnectedAt: now})
+	}
+	phones[0].Name = ""
+	w := welcomeInfo{provider: "codex", pt: false, phones: phones}
+	ansi := welcomeANSI(w)
+	for _, want := range []string{"This computer is already connected", "Unnamed phone", "and 2 more", "this computer was already connected", "$nextrefuel:init new"} {
+		if !strings.Contains(ansi, want) {
+			t.Errorf("faltou %q:\n%s", want, ansi)
+		}
+	}
+	if strings.Contains(ansi, "Celular 3") {
+		t.Error("mostrou mais de três celulares")
 	}
 }

@@ -22,7 +22,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.4.2"
+var Version = "0.4.3"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -91,8 +91,8 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 	case "UserPromptSubmit":
 		// Boas-vindas no Claude Code (terminal) e no Codex: em cores, como mensagem do
 		// gancho, que a CLI mostra como está; a resposta do modelo fica numa linha só.
-		if (provider == "claude" && terminal() || provider == "codex") && welcomeCommand(provider, hookString(raw, "prompt")) {
-			if w, err := loadWelcome(provider); err == nil {
+		if prompt := hookString(raw, "prompt"); (provider == "claude" && terminal() || provider == "codex") && welcomeCommand(provider, prompt) {
+			if w, err := loadWelcome(provider, anotherPhone(prompt)); err == nil {
 				json.NewEncoder(stdout).Encode(map[string]any{"systemMessage": welcomeANSI(w)})
 			}
 		}
@@ -101,8 +101,8 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 		// cores) e a vez termina sem chamar o modelo (não gasta cota). A mensagem de erro
 		// também apareceria, mas com ⚠; decisão de 05/12/2026. A mensagem fica no histórico
 		// da conversa.
-		if provider == "gemini" && hookNumber(raw, "invocationNum") == 0 && welcomeCommand(provider, hookString(raw, "lastUserInput")) {
-			if w, err := loadWelcome(provider); err == nil {
+		if input := hookString(raw, "lastUserInput"); provider == "gemini" && hookNumber(raw, "invocationNum") == 0 && welcomeCommand(provider, input) {
+			if w, err := loadWelcome(provider, anotherPhone(input)); err == nil {
 				json.NewEncoder(stdout).Encode(map[string]any{
 					"injectSteps":         []any{map[string]any{"userMessage": welcomeANSI(w)}},
 					"terminationBehavior": "terminate",

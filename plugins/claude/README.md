@@ -19,7 +19,7 @@ Each computer is connected once. If NextRefuel's Codex or Antigravity plugin alr
 
 ## Commands
 
-- `/nextrefuel:init`: shows the welcome screen and the connection code.
+- `/nextrefuel:init`: shows the welcome screen and the connection code. If a phone is already connected to this computer, it says so, lists the phones that see your usage and creates no code. To connect one more phone, run `/nextrefuel:init new`.
 - `/nextrefuel:devices`: lists the phones connected to this computer, with an identifier, when each was connected and when it was last active.
 
 ## Settings

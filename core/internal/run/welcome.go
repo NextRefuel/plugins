@@ -2,12 +2,14 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
 
+	"nextrefuel.dev/plugins/core/internal/server"
 	"nextrefuel.dev/plugins/core/internal/store"
 )
 
@@ -46,35 +48,100 @@ func welcomeCommand(provider, prompt string) bool {
 	return len(f) > 0 && f[0] == initCommand[provider]
 }
 
+// anotherPhone diz se o comando pediu código para mais um celular ("/nextrefuel:init novo").
+func anotherPhone(prompt string) bool {
+	f := strings.Fields(prompt)
+	return len(f) > 1 && AnotherWord(f[1])
+}
+
+// AnotherWord diz se a palavra depois do init pede código para mais um celular.
+func AnotherWord(word string) bool {
+	switch strings.ToLower(word) {
+	case "novo", "new", "outro", "another":
+		return true
+	}
+	return false
+}
+
 type welcomeInfo struct {
 	provider, code string
 	expires        time.Time
 	pt             bool
+	// Celulares já conectados a este computador: no lugar do código, a tela diz que já
+	// está conectado, por quê, e quem vê o uso. others: os outros produtos que já enviam
+	// daqui (o motivo de não precisar de código).
+	phones []server.Phone
+	others []string
 }
 
-func loadWelcome(provider string) (welcomeInfo, error) {
+func loadWelcome(provider string, another bool) (welcomeInfo, error) {
 	if products[provider] == "" {
 		provider = "claude"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	code, expires, err := ensureCode(ctx, false)
+	w := welcomeInfo{provider: provider, pt: portuguese()}
+	// Já conectado: não gera código. Um código na tela, com o uso já chegando ao celular,
+	// passava a impressão de que qualquer um conectava sem código.
+	if phones := connectedPhones(ctx); len(phones) > 0 && !another {
+		w.phones, w.others = phones, sendingProducts(provider)
+		return w, nil
+	}
+	var err error
+	w.code, w.expires, err = ensureCode(ctx, false)
 	if err != nil {
 		store.Log("boas-vindas: %v", err)
 	}
-	return welcomeInfo{provider, code, expires, portuguese()}, err
+	return w, err
+}
+
+// connectedPhones pergunta ao servidor os celulares da conta deste computador. Sem conexão,
+// sem servidor ou com a conta excluída (aí a conexão local é esquecida): nenhum.
+func connectedPhones(ctx context.Context) []server.Phone {
+	token, err := store.LoadSecret("token")
+	if err != nil {
+		return nil
+	}
+	m, _ := store.LoadMachine()
+	phones, err := server.New(server.URL(m.Server), token, Version).Phones(ctx)
+	if errors.Is(err, server.ErrUnauthorized) {
+		store.Forget()
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	m.Phones, m.PhonesKnown = len(phones), true
+	store.SaveMachine(m)
+	return phones
+}
+
+// sendingProducts são os outros produtos que já mandaram uso deste computador.
+func sendingProducts(provider string) []string {
+	var out []string
+	for _, p := range []string{"claude", "codex", "gemini"} {
+		if p != provider && !store.LoadProvider(p).LastSentAt.IsZero() {
+			out = append(out, products[p])
+		}
+	}
+	return out
 }
 
 // Welcome atende o /nextrefuel:init. No terminal o gancho já mostrou as boas-vindas em
 // cores; aqui sai só a linha que a CLI repete. Fora do terminal sai o texto completo em
 // Markdown.
-func Welcome(provider string, stdout io.Writer) error {
-	w, err := loadWelcome(provider)
+func Welcome(provider string, another bool, stdout io.Writer) error {
+	w, err := loadWelcome(provider, another)
 	switch {
 	case err != nil:
 		fmt.Fprint(stdout, map[bool]string{
 			true:  "**NextRefuel:** não foi possível gerar o código de conexão agora. Tente de novo em instantes.\n",
 			false: "**NextRefuel:** could not create the connection code right now. Please try again in a moment.\n",
+		}[w.pt])
+	case terminal() && len(w.phones) > 0:
+		fmt.Fprint(stdout, map[bool]string{
+			true:  "Este computador já está conectado ao NextRefuel.\n",
+			false: "This computer is already connected to NextRefuel.\n",
 		}[w.pt])
 	case terminal():
 		fmt.Fprint(stdout, map[bool]string{
@@ -90,6 +157,9 @@ func Welcome(provider string, stdout io.Writer) error {
 // welcomeLines é o texto das boas-vindas, linha a linha. paint pinta trechos na cor do
 // provedor e bold destaca o título; no Markdown os dois só marcam.
 func welcomeLines(w welcomeInfo, paint, bold func(string) string) []string {
+	if len(w.phones) > 0 {
+		return connectedLines(w, paint, bold)
+	}
 	product := products[w.provider]
 	at := w.expires.Local().Format("15:04")
 	cmd := paint(initCommand[w.provider])
@@ -115,6 +185,55 @@ func welcomeLines(w welcomeInfo, paint, bold func(string) string) []string {
 		"",
 		"Valid until " + at + ". If it expires, run " + cmd + " again.",
 	}
+}
+
+// maxPhonesShown: a tela cabe ao lado do logo; acima disso, "e mais N".
+const maxPhonesShown = 3
+
+// connectedLines é a tela de quando o computador já tem celular conectado: diz quem vê o
+// uso, por que não precisou de código e que nenhum aparelho novo ganhou acesso.
+func connectedLines(w welcomeInfo, paint, bold func(string) string) []string {
+	product := products[w.provider]
+	another := paint(initCommand[w.provider] + map[bool]string{true: " novo", false: " new"}[w.pt])
+	var phones []string
+	for i, p := range w.phones {
+		if i == maxPhonesShown {
+			phones = append(phones, map[bool]string{
+				true:  fmt.Sprintf("• e mais %d", len(w.phones)-i),
+				false: fmt.Sprintf("• and %d more", len(w.phones)-i),
+			}[w.pt])
+			break
+		}
+		name := strings.TrimSpace(p.Name)
+		if w.pt {
+			if name == "" {
+				name = "Celular sem nome"
+			}
+			phones = append(phones, "• "+name+", conectado em "+p.ConnectedAt.Local().Format("02/01/2006"))
+		} else {
+			if name == "" {
+				name = "Unnamed phone"
+			}
+			phones = append(phones, "• "+name+", connected on "+p.ConnectedAt.Local().Format("Jan 2, 2006"))
+		}
+	}
+	others := strings.Join(w.others, map[bool]string{true: " e ", false: " and "}[w.pt])
+	if w.pt {
+		reason := "Não foi preciso código: este computador já tinha sido conectado."
+		if others != "" {
+			reason = "Não foi preciso código: o plugin do " + others + " já tinha conectado este computador."
+		}
+		lines := []string{bold("Este computador já está conectado"), "O uso do " + product + " aparece no app NextRefuel destes celulares:"}
+		lines = append(lines, phones...)
+		return append(lines, "", reason, "Nenhum celular novo ganhou acesso. Para conectar outro, rode "+another+".")
+	}
+	reason := "No code needed: this computer was already connected."
+	if others != "" {
+		reason = "No code needed: the " + others + " plugin had already connected this computer."
+	}
+	lines := []string{bold("This computer is already connected"), "Your " + product + " usage shows in the NextRefuel app on these phones:"}
+	lines = append(lines, phones...)
+	return append(lines, "", reason, "No new phone got access. To connect another one, run "+another+".")
 }
 
 // welcomeANSI monta as boas-vindas para o terminal: o logo na cor do provedor e o texto ao
@@ -158,8 +277,14 @@ func welcomeMarkdown(w welcomeInfo) string {
 	text[0] = bold(text[0]) + "\n" // título num parágrafo próprio
 	for i, line := range text {
 		// O código e o comando vão como código, o destaque que o Markdown permite.
-		line = strings.Replace(line, w.code, code(w.code), 1)
-		text[i] = strings.Replace(line, initCommand[w.provider], code(initCommand[w.provider]), 1)
+		if w.code != "" {
+			line = strings.Replace(line, w.code, code(w.code), 1)
+		}
+		cmd := initCommand[w.provider]
+		if len(w.phones) > 0 {
+			cmd += map[bool]string{true: " novo", false: " new"}[w.pt]
+		}
+		text[i] = strings.Replace(line, cmd, code(cmd), 1)
 	}
 	var b strings.Builder
 	b.WriteString("```\n" + strings.Join(trimRight(logo), "\n") + "\n```\n\n")

@@ -55,7 +55,8 @@ func main() {
 		if len(args) > 0 {
 			provider = args[0]
 		}
-		err = run.Welcome(provider, os.Stdout)
+		// "init claude novo": código para mais um celular, mesmo já conectado.
+		err = run.Welcome(provider, len(args) > 1 && run.AnotherWord(args[1]), os.Stdout)
 	case "show":
 		provider := "claude"
 		if len(args) > 0 {
