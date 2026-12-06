@@ -30,7 +30,8 @@ type Machine struct {
 	PhonesKnown   bool      `json:"phones_known"`   // já houve um envio que informou os celulares
 	Code          string    `json:"code,omitempty"` // código de conexão em aberto
 	CodeExpiresAt time.Time `json:"code_expires_at,omitempty"`
-	RetryAfter    time.Time `json:"retry_after,omitempty"` // não esperar o servidor antes disso
+	CodeCheckedAt time.Time `json:"code_checked_at,omitempty"` // quando o servidor deu ou confirmou o código
+	RetryAfter    time.Time `json:"retry_after,omitempty"`     // não esperar o servidor antes disso
 }
 
 // Provider é o estado de leitura de um provedor nesta máquina.

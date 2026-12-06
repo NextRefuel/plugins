@@ -95,14 +95,26 @@ func (c *Client) Register(ctx context.Context) (string, error) {
 	return r.Token, nil
 }
 
-// PairStart pede um código de conexão (10 minutos, uso único).
-func (c *Client) PairStart(ctx context.Context) (string, time.Time, error) {
+// PairStart pede um código de conexão (10 minutos, uso único). current é o código mostrado
+// antes ("" se nenhum): se ainda estiver em aberto para a conta desta máquina, o servidor o
+// devolve igual, com o mesmo vencimento; se já foi usado ou venceu, devolve um novo. Um
+// servidor antigo ignora o corpo e sempre devolve um novo.
+func (c *Client) PairStart(ctx context.Context, current string) (string, time.Time, error) {
 	var r struct {
 		Code      string    `json:"code"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	err := c.do(ctx, "POST", "/pair/start", []byte("{}"), &r)
-	return r.Code, r.ExpiresAt, err
+	body := []byte("{}")
+	if current != "" {
+		body, _ = json.Marshal(map[string]string{"code": current})
+	}
+	if err := c.do(ctx, "POST", "/pair/start", body, &r); err != nil {
+		return "", time.Time{}, err
+	}
+	if r.Code == "" {
+		return "", time.Time{}, errors.New("servidor não devolveu o código")
+	}
+	return r.Code, r.ExpiresAt, nil
 }
 
 // ReportResult é a resposta do envio.

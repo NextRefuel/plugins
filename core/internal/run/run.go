@@ -22,7 +22,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.4.0"
+var Version = "0.4.1"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -32,6 +32,9 @@ const (
 	// retryAfter: depois de uma falha de rede ao conectar, as sessões seguintes não
 	// esperam o servidor de novo antes desse tempo.
 	retryAfter = 15 * time.Minute
+	// codeRecheck: um código dado ou confirmado pelo servidor há menos que isso é mostrado
+	// sem nova consulta (o gancho e o comando de uma mesma mensagem).
+	codeRecheck = 20 * time.Second
 )
 
 // sendGap: o servidor recusa envios mais próximos que isso (429); nem vale ler.
@@ -191,29 +194,64 @@ func codeMessage(provider, code string, expires time.Time) string {
 
 // ensureCode conecta a máquina se preciso e devolve um código válido por mais 2 minutos
 // pelo menos. fresh força um código novo.
+//
+// O código guardado pode já ter sido usado por um celular: em vez de repeti-lo até vencer,
+// pergunta ao servidor, mandando o código; ele devolve o mesmo, se ainda estiver em aberto,
+// ou um novo. Exceções: um código dado ou confirmado há menos de codeRecheck sai sem
+// consulta (o gancho e o comando de uma mesma mensagem mostram o mesmo código, até com um
+// servidor antigo, que sempre gera outro); e, sem servidor, o código guardado ainda válido
+// sai como está. A trava faz o gancho e o comando rodados juntos esperarem um pelo outro, e
+// o segundo acha o código que o primeiro gravou.
 func ensureCode(ctx context.Context, fresh bool) (string, time.Time, error) {
+	if lock := waitLock(ctx, "code"); lock != nil {
+		defer lock.Release()
+	}
 	m, _ := store.LoadMachine()
 	if m.Server == "" {
 		m.Server, m.ConnectedAt = server.URL(""), time.Now().UTC()
 	}
+	open := "" // código guardado, ainda válido, da conta cujo token está no cofre
 	if !fresh && m.Code != "" && time.Until(m.CodeExpiresAt) > 2*time.Minute {
 		if _, err := store.LoadSecret("token"); err == nil {
-			return m.Code, m.CodeExpiresAt, nil
+			open = m.Code
+			if age := time.Since(m.CodeCheckedAt); age >= 0 && age < codeRecheck {
+				return m.Code, m.CodeExpiresAt, nil
+			}
 		}
 	}
 	c, err := connected(ctx, &m)
-	if err != nil {
-		return "", time.Time{}, err
+	if err == nil {
+		var code string
+		var expires time.Time
+		if code, expires, err = c.PairStart(ctx, open); err == nil {
+			m.Code, m.CodeExpiresAt, m.CodeCheckedAt, m.RetryAfter = code, expires, time.Now().UTC(), time.Time{}
+			return code, expires, store.SaveMachine(m)
+		}
 	}
-	code, expires, err := c.PairStart(ctx)
 	if errors.Is(err, server.ErrUnauthorized) {
 		store.Forget() // a conta foi excluída: começa de novo na próxima vez
-	}
-	if err != nil {
 		return "", time.Time{}, err
 	}
-	m.Code, m.CodeExpiresAt, m.RetryAfter = code, expires, time.Time{}
-	return code, expires, store.SaveMachine(m)
+	if open != "" {
+		store.Log("conexão: código não confirmado (%v); mostra o guardado", err)
+		return m.Code, m.CodeExpiresAt, nil
+	}
+	return "", time.Time{}, err
+}
+
+// waitLock espera a trava até o fim do prazo de ctx; sem ela (prazo vencido), devolve nil
+// e quem chamou segue sem trava.
+func waitLock(ctx context.Context, name string) *store.Lock {
+	for {
+		if l, ok := store.TryLock(name, 30*time.Second); ok {
+			return l
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // connected devolve um cliente com o token desta máquina, criando a conexão se não houver.
@@ -434,9 +472,9 @@ func Report(provider string, force bool) error {
 
 // ---------- comandos ----------
 
-// Connect mostra o código de conexão: o que estiver em aberto, se ainda valer por mais 2
-// minutos, ou um novo. Reaproveitar evita dois códigos na mesma sessão (o gancho de início
-// já repassa o código em aberto).
+// Connect mostra o código de conexão: o que estiver em aberto, se o servidor confirmar que
+// ainda não foi usado e se valer por mais 2 minutos, ou um novo. Reaproveitar evita dois
+// códigos na mesma sessão (o gancho de início já repassa o código em aberto).
 func Connect(stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

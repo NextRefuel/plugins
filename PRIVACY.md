@@ -1,6 +1,6 @@
 # NextRefuel privacy policy
 
-Last updated: December 5, 2026
+Last updated: December 6, 2026
 
 NextRefuel shows, on your phone, how much of your AI CLI quotas you have used (Claude Code, Codex and Antigravity). This policy covers the NextRefuel plugins in this repository, the NextRefuel server and the NextRefuel phone app.
 
@@ -20,6 +20,7 @@ The plugins never send your conversations, prompts, answers, files, file names, 
 - **Usage data:** the latest report from each of your computers and the combined view your phone shows.
 - **Connections:** for each computer and each phone, a SHA-256 hash of its access key (the keys themselves are never stored), when it was connected and when it was last active.
 - **Phone name:** the device name your phone reports when you connect it (for example "POCO X3 Pro"), so you can tell your phones apart.
+- **Phone identifier:** a one-way hash of an identifier that Android gives the NextRefuel app on your phone. It is used only to recognize the same phone when it connects again (for example after reinstalling the app), so the old connection is removed instead of the phone appearing twice. It cannot be used to identify your phone in other apps.
 - **Notifications:** your phone's Firebase Cloud Messaging token, used only to send you usage notifications, and a log of the notifications sent (time, provider and delivery result).
 - **Connection codes:** the 8-character code used to connect a phone, deleted when used or after 10 minutes.
 

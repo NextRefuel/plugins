@@ -31,6 +31,13 @@ type fakeServer struct {
 	codes    int
 	register int
 	auth     []string
+	// Códigos de conexão: o em aberto, se já foi usado, o que cada pedido mandou e se o
+	// servidor é antigo (ignora o corpo e sempre gera outro).
+	open    string
+	openExp time.Time
+	used    bool
+	sent    []string
+	old     bool
 }
 
 func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -44,8 +51,16 @@ func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(201)
 		io.WriteString(w, `{"user_id":"u1","collector_token":"tok-1"}`)
 	case r.Method == "POST" && r.URL.Path == "/pair/start" && authed:
-		f.codes++
-		json.NewEncoder(w).Encode(map[string]any{"code": "ABCD-EFG" + string(rune('0'+f.codes)), "expires_at": time.Now().Add(10 * time.Minute)})
+		var body struct {
+			Code string `json:"code"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		f.sent = append(f.sent, body.Code)
+		if f.old || body.Code == "" || body.Code != f.open || f.used {
+			f.codes++
+			f.open, f.openExp, f.used = "ABCD-EFG"+string(rune('0'+f.codes)), time.Now().Add(10*time.Minute).UTC(), false
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": f.open, "expires_at": f.openExp})
 	case r.Method == "POST" && r.URL.Path == "/v2/reports" && authed:
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
@@ -523,5 +538,149 @@ func TestTokenTotalsOnReadsLogs(t *testing.T) {
 	}
 	if reads != before || strings.Contains(out.String(), `"days"`) {
 		t.Errorf("desligada, os logs foram consultados (%d vezes) ou days saiu: %s", reads-before, out.String())
+	}
+}
+
+// ageCode faz o código guardado parecer confirmado há mais de codeRecheck: a próxima ação
+// pergunta ao servidor.
+func ageCode(t *testing.T) {
+	t.Helper()
+	m, err := store.LoadMachine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.CodeCheckedAt = time.Now().Add(-time.Hour)
+	if err := store.SaveMachine(m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustCode(t *testing.T, fresh bool) (string, time.Time) {
+	t.Helper()
+	code, exp, err := ensureCode(context.Background(), fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, exp
+}
+
+// Código guardado ainda em aberto: o núcleo pergunta mandando o código e o servidor o
+// devolve igual, com o mesmo vencimento.
+func TestOpenCodeIsConfirmed(t *testing.T) {
+	f := setup(t)
+	code1, exp1 := mustCode(t, false)
+	ageCode(t)
+	code2, exp2 := mustCode(t, false)
+	if code1 != "ABCD-EFG1" || code2 != code1 || !exp2.Equal(exp1) || f.codes != 1 {
+		t.Fatalf("esperava o mesmo código: %s %v / %s %v (%d códigos)", code1, exp1, code2, exp2, f.codes)
+	}
+	if len(f.sent) != 2 || f.sent[0] != "" || f.sent[1] != "ABCD-EFG1" {
+		t.Fatalf("o segundo pedido deveria levar o código guardado: %q", f.sent)
+	}
+}
+
+// O celular já usou o código: o servidor devolve outro, que é gravado e mostrado por todos
+// os caminhos.
+func TestUsedCodeIsReplaced(t *testing.T) {
+	f := setup(t)
+	hook(t, "SessionStart")
+	f.used = true
+	ageCode(t)
+	if out := hook(t, "SessionStart"); !strings.Contains(out, "ABCD-EFG2") {
+		t.Fatalf("esperava o código novo no gancho: %q", out)
+	}
+	if f.sent[len(f.sent)-1] != "ABCD-EFG1" {
+		t.Fatalf("o pedido deveria levar o código usado: %q", f.sent)
+	}
+	if m, _ := store.LoadMachine(); m.Code != "ABCD-EFG2" {
+		t.Fatalf("código novo não foi gravado: %+v", m)
+	}
+	var out bytes.Buffer
+	if err := Connect(&out); err != nil || !strings.Contains(out.String(), "ABCD-EFG2") {
+		t.Fatalf("connect: %q %v", out.String(), err)
+	}
+}
+
+// fresh força outro código: o pedido vai sem o guardado.
+func TestFreshSendsNoCode(t *testing.T) {
+	f := setup(t)
+	mustCode(t, false)
+	if code, _ := mustCode(t, true); code != "ABCD-EFG2" || f.sent[len(f.sent)-1] != "" {
+		t.Fatalf("fresh: código %s, pedidos %q", code, f.sent)
+	}
+}
+
+// Servidor antigo: ignora o código mandado e sempre gera outro. Continua funcionando, e uma
+// mesma mensagem (gancho de boas-vindas e /nextrefuel:init) mostra um código só.
+func TestOldServerIgnoresCode(t *testing.T) {
+	f := setup(t)
+	f.old = true
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	mustCode(t, false)
+	ageCode(t)
+	var out bytes.Buffer
+	Hook("claude", strings.NewReader(`{"hook_event_name":"UserPromptSubmit","prompt":"/nextrefuel:init"}`), &out)
+	w, err := loadWelcome("claude")
+	if err != nil || !strings.Contains(out.String(), "ABCD-EFG2") || w.code != "ABCD-EFG2" || f.codes != 2 {
+		t.Fatalf("gancho %q, comando %q (%v), %d códigos", out.String(), w.code, err, f.codes)
+	}
+}
+
+// O gancho e o comando da mesma mensagem rodando juntos, sem código guardado: a trava faz
+// o segundo achar o código do primeiro.
+func TestConcurrentCallsShareCode(t *testing.T) {
+	f := setup(t)
+	mustCode(t, false) // conta criada; o código fica para trás
+	f.used = true
+	ageCode(t)
+	var wg sync.WaitGroup
+	codes := make([]string, 4)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i], _, _ = ensureCode(context.Background(), false)
+		}(i)
+	}
+	wg.Wait()
+	for _, c := range codes {
+		if c != "ABCD-EFG2" {
+			t.Fatalf("códigos diferentes na mesma ação: %q (%d gerados)", codes, f.codes)
+		}
+	}
+}
+
+// Sem servidor e com o código guardado ainda válido: mostra o guardado, sem erro e sem
+// suspender as próximas sessões. Sem código guardado, o erro segue (e o gancho suspende).
+func TestOfflineKeepsOpenCode(t *testing.T) {
+	setup(t)
+	code, _ := mustCode(t, false)
+	ageCode(t)
+	t.Setenv("NEXTREFUEL_SERVER", "http://127.0.0.1:1")
+	if got, _ := mustCode(t, false); got != code {
+		t.Fatalf("offline: esperava %s, veio %s", code, got)
+	}
+	if out := hook(t, "SessionStart"); !strings.Contains(out, code) {
+		t.Fatalf("offline: o gancho deveria mostrar o código guardado: %q", out)
+	}
+	if m, _ := store.LoadMachine(); !m.RetryAfter.IsZero() {
+		t.Fatalf("não deveria suspender: %+v", m)
+	}
+	if _, _, err := ensureCode(context.Background(), true); err == nil {
+		t.Fatal("fresh sem servidor deveria falhar")
+	}
+}
+
+// Conta excluída no servidor: não mostra o código guardado e apaga a conexão.
+func TestRevokedDropsOpenCode(t *testing.T) {
+	f := setup(t)
+	mustCode(t, false)
+	ageCode(t)
+	f.revoked = true
+	if code, _, err := ensureCode(context.Background(), false); err == nil || code != "" {
+		t.Fatalf("esperava erro, veio %q %v", code, err)
+	}
+	if _, err := store.LoadSecret("token"); err == nil {
+		t.Fatal("o token deveria ter sido apagado")
 	}
 }
