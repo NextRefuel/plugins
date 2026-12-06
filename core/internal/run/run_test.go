@@ -729,13 +729,10 @@ func TestWelcomeWhenAlreadyConnected(t *testing.T) {
 		t.Fatalf("esperava tela de conectado sem código: %+v %v (%d códigos)", w, err, f.codes-codes)
 	}
 	ansi := welcomeANSI(w)
-	for _, want := range []string{"Este computador já está conectado", "O uso do Antigravity aparece", "o plugin do Claude Code já tinha conectado", "Nenhum celular novo ganhou acesso", "/nextrefuel:init novo"} {
+	for _, want := range []string{"Este computador já está conectado", "O uso do Antigravity aparece", "o plugin do Claude Code já tinha conectado", "Nenhum celular novo ganhou acesso", "/nextrefuel:init novo", "em Conexões"} {
 		if !strings.Contains(ansi, want) {
 			t.Errorf("faltou %q:\n%s", want, ansi)
 		}
-	}
-	if lines := strings.Split(ansi, "\n"); len(lines) != len(logo)+1 {
-		t.Errorf("a tela deveria caber ao lado do logo: %d linhas", len(lines))
 	}
 	md := welcomeMarkdown(w)
 	text := md[strings.LastIndex(md, "```")+3:] // o texto depois do bloco do logo
@@ -752,22 +749,57 @@ func TestWelcomeWhenAlreadyConnected(t *testing.T) {
 	}
 }
 
-// Muitos celulares: a lista para em três e diz quantos faltam, para caber ao lado do logo.
+// Muitos celulares: a lista para em três e diz quantos faltam; o texto continua abaixo do logo.
 func TestWelcomeConnectedManyPhones(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	var phones []server.Phone
 	for i := 0; i < 5; i++ {
-		phones = append(phones, server.Phone{ID: fmt.Sprint(i), Name: fmt.Sprintf("Celular %d", i), ConnectedAt: now})
+		seenAt := now.Add(-time.Duration(i) * time.Hour)
+		phones = append(phones, server.Phone{ID: fmt.Sprint(i), Name: fmt.Sprintf("Celular %d", i), ConnectedAt: now.Add(-48 * time.Hour), LastSeenAt: &seenAt})
 	}
 	phones[0].Name = ""
-	w := welcomeInfo{provider: "codex", pt: false, phones: phones}
+	w := welcomeInfo{provider: "codex", pt: false, phones: phones, others: []string{"Claude Code", "Antigravity"}}
 	ansi := welcomeANSI(w)
-	for _, want := range []string{"This computer is already connected", "Unnamed phone", "and 2 more", "this computer was already connected", "$nextrefuel:init new"} {
+	for _, want := range []string{"This computer is already connected", "Unnamed phone, last active", "and 2 more", "the Claude Code and Antigravity plugins had already", "$nextrefuel:init new", "under Connections"} {
 		if !strings.Contains(ansi, want) {
 			t.Errorf("faltou %q:\n%s", want, ansi)
 		}
 	}
 	if strings.Contains(ansi, "Celular 3") {
 		t.Error("mostrou mais de três celulares")
+	}
+	if last := strings.Split(ansi, "\n"); !strings.Contains(last[len(last)-1], "under Connections") || !strings.HasPrefix(last[len(last)-1], strings.Repeat(" ", 16)) {
+		t.Errorf("a última linha deveria vir abaixo do logo, alinhada:\n%s", ansi)
+	}
+	w.pt = true
+	if pt := welcomeANSI(w); !strings.Contains(pt, "os plugins do Claude Code e do Antigravity já tinham conectado") {
+		t.Errorf("plural:\n%s", pt)
+	}
+}
+
+// Dois celulares de mesmo nome: o usado por último vem primeiro, cada um com o seu acesso.
+func TestWelcomeSameNamePhones(t *testing.T) {
+	recent, old := time.Now().Add(-time.Minute), time.Now().Add(-50*time.Hour)
+	w := welcomeInfo{provider: "codex", pt: true, phones: []server.Phone{
+		{ID: "a", Name: "POCO X3 Pro", ConnectedAt: old, LastSeenAt: &old},
+		{ID: "b", Name: "POCO X3 Pro", ConnectedAt: old, LastSeenAt: &recent},
+	}}
+	ansi := welcomeANSI(w)
+	first, second := strings.Index(ansi, "último acesso hoje às"), strings.Index(ansi, "último acesso em ")
+	if first < 0 || second < 0 || first > second {
+		t.Errorf("ordem ou texto do último acesso:\n%s", ansi)
+	}
+}
+
+// Codex: o modelo recebe o que a tela mostrou, para não pedir /hooks à toa.
+func TestCodexWelcomeContext(t *testing.T) {
+	f := setup(t)
+	f.phones = 1
+	hook(t, "SessionStart")
+	Report("codex", true)
+	var out bytes.Buffer
+	Hook("codex", strings.NewReader(`{"hook_event_name":"UserPromptSubmit","prompt":"$nextrefuel:init"}`), &out)
+	if !strings.Contains(out.String(), `"additionalContext":"The NextRefuel plugin has just shown the user its welcome screen: this computer is already connected`) {
+		t.Errorf("contexto do Codex: %s", out.String())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -187,6 +188,15 @@ func welcomeLines(w welcomeInfo, paint, bold func(string) string) []string {
 	}
 }
 
+// welcomeContext conta ao modelo o que a tela de boas-vindas mostrou, para a resposta dele
+// combinar com ela.
+func welcomeContext(w welcomeInfo) string {
+	if len(w.phones) > 0 {
+		return "The NextRefuel plugin has just shown the user its welcome screen: this computer is already connected to a phone, so no connection code is needed."
+	}
+	return "The NextRefuel plugin has just shown the user its welcome screen with a connection code to enter in the NextRefuel app."
+}
+
 // maxPhonesShown: a tela cabe ao lado do logo; acima disso, "e mais N".
 const maxPhonesShown = 3
 
@@ -195,12 +205,16 @@ const maxPhonesShown = 3
 func connectedLines(w welcomeInfo, paint, bold func(string) string) []string {
 	product := products[w.provider]
 	another := paint(initCommand[w.provider] + map[bool]string{true: " novo", false: " new"}[w.pt])
+	// O último acesso diferencia dois celulares de mesmo nome (o mesmo modelo, ou uma
+	// conexão antiga do mesmo aparelho); o usado por último vem primeiro.
+	list := append([]server.Phone(nil), w.phones...)
+	sort.SliceStable(list, func(i, j int) bool { return seen(list[i]).After(seen(list[j])) })
 	var phones []string
-	for i, p := range w.phones {
+	for i, p := range list {
 		if i == maxPhonesShown {
 			phones = append(phones, map[bool]string{
-				true:  fmt.Sprintf("• e mais %d", len(w.phones)-i),
-				false: fmt.Sprintf("• and %d more", len(w.phones)-i),
+				true:  fmt.Sprintf("• e mais %d", len(list)-i),
+				false: fmt.Sprintf("• and %d more", len(list)-i),
 			}[w.pt])
 			break
 		}
@@ -209,31 +223,70 @@ func connectedLines(w welcomeInfo, paint, bold func(string) string) []string {
 			if name == "" {
 				name = "Celular sem nome"
 			}
-			phones = append(phones, "• "+name+", conectado em "+p.ConnectedAt.Local().Format("02/01/2006"))
+			phones = append(phones, "• "+name+", "+lastSeen(p, true))
 		} else {
 			if name == "" {
 				name = "Unnamed phone"
 			}
-			phones = append(phones, "• "+name+", connected on "+p.ConnectedAt.Local().Format("Jan 2, 2006"))
+			phones = append(phones, "• "+name+", "+lastSeen(p, false))
 		}
 	}
-	others := strings.Join(w.others, map[bool]string{true: " e ", false: " and "}[w.pt])
 	if w.pt {
 		reason := "Não foi preciso código: este computador já tinha sido conectado."
-		if others != "" {
-			reason = "Não foi preciso código: o plugin do " + others + " já tinha conectado este computador."
+		switch len(w.others) {
+		case 0:
+		case 1:
+			reason = "Não foi preciso código: o plugin do " + w.others[0] + " já tinha conectado este computador."
+		default:
+			reason = "Não foi preciso código: os plugins do " + strings.Join(w.others, " e do ") + " já tinham conectado este computador."
 		}
 		lines := []string{bold("Este computador já está conectado"), "O uso do " + product + " aparece no app NextRefuel destes celulares:"}
 		lines = append(lines, phones...)
-		return append(lines, "", reason, "Nenhum celular novo ganhou acesso. Para conectar outro, rode "+another+".")
+		return append(lines, "", reason,
+			"Nenhum celular novo ganhou acesso. Para conectar outro, rode "+another+".",
+			"Não reconhece algum? Desconecte-o no app NextRefuel, em Conexões.")
 	}
 	reason := "No code needed: this computer was already connected."
-	if others != "" {
-		reason = "No code needed: the " + others + " plugin had already connected this computer."
+	switch len(w.others) {
+	case 0:
+	case 1:
+		reason = "No code needed: the " + w.others[0] + " plugin had already connected this computer."
+	default:
+		reason = "No code needed: the " + strings.Join(w.others, " and ") + " plugins had already connected this computer."
 	}
 	lines := []string{bold("This computer is already connected"), "Your " + product + " usage shows in the NextRefuel app on these phones:"}
 	lines = append(lines, phones...)
-	return append(lines, "", reason, "No new phone got access. To connect another one, run "+another+".")
+	return append(lines, "", reason,
+		"No new phone got access. To connect another one, run "+another+".",
+		"Don't recognize one? Disconnect it in the NextRefuel app, under Connections.")
+}
+
+// seen é o último acesso do celular, ou a conexão se ele ainda não acessou.
+func seen(p server.Phone) time.Time {
+	if p.LastSeenAt != nil {
+		return *p.LastSeenAt
+	}
+	return p.ConnectedAt
+}
+
+// lastSeen descreve o último acesso: "último acesso hoje às 12:20", "em 05/12 às 09:10".
+func lastSeen(p server.Phone, pt bool) string {
+	if p.LastSeenAt == nil {
+		return map[bool]string{true: "ainda sem acesso", false: "not used yet"}[pt]
+	}
+	t := p.LastSeenAt.Local()
+	now := time.Now()
+	today := t.Year() == now.Year() && t.YearDay() == now.YearDay()
+	switch {
+	case pt && today:
+		return "último acesso hoje às " + t.Format("15:04")
+	case pt:
+		return "último acesso em " + t.Format("02/01") + " às " + t.Format("15:04")
+	case today:
+		return "last active today at " + t.Format("15:04")
+	default:
+		return "last active on " + t.Format("Jan 2") + " at " + t.Format("15:04")
+	}
 }
 
 // welcomeANSI monta as boas-vindas para o terminal: o logo na cor do provedor e o texto ao
@@ -258,8 +311,15 @@ func welcomeANSI(w welcomeInfo) string {
 	text := welcomeLines(w, paint, bold)
 	var b strings.Builder
 	b.WriteString(first + "\n")
-	for i, row := range logo {
-		b.WriteString(paint(row))
+	// O texto começa na segunda linha do logo; se for mais longo que ele, continua abaixo,
+	// no mesmo alinhamento.
+	blank := strings.Repeat(" ", len([]rune(logo[0])))
+	for i := 0; i < len(logo) || i-1 < len(text); i++ {
+		if i < len(logo) {
+			b.WriteString(paint(logo[i]))
+		} else {
+			b.WriteString(blank)
+		}
 		if j := i - 1; j >= 0 && j < len(text) && text[j] != "" {
 			b.WriteString(base + "    " + text[j])
 		}

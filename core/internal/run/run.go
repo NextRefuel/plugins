@@ -22,7 +22,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.4.3"
+var Version = "0.4.4"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -93,7 +93,13 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 		// gancho, que a CLI mostra como está; a resposta do modelo fica numa linha só.
 		if prompt := hookString(raw, "prompt"); (provider == "claude" && terminal() || provider == "codex") && welcomeCommand(provider, prompt) {
 			if w, err := loadWelcome(provider, anotherPhone(prompt)); err == nil {
-				json.NewEncoder(stdout).Encode(map[string]any{"systemMessage": welcomeANSI(w)})
+				out := map[string]any{"systemMessage": welcomeANSI(w)}
+				if provider == "codex" {
+					// O modelo do Codex não vê a mensagem do gancho: sem este contexto, a
+					// skill achava que a tela não tinha aparecido e mandava confiar nos ganchos.
+					out["hookSpecificOutput"] = map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": welcomeContext(w)}
+				}
+				json.NewEncoder(stdout).Encode(out)
 			}
 		}
 	case "PreInvocation":
