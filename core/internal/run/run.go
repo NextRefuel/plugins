@@ -22,7 +22,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.3.5"
+var Version = "0.4.0"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -60,6 +60,9 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 	defer func() { recover() }()
 	if Inner() || provider != "claude" && provider != "gemini" && provider != "codex" {
 		return
+	}
+	if provider == "claude" {
+		rememberTokenTotals()
 	}
 	raw, _ := io.ReadAll(io.LimitReader(stdin, 1<<20))
 	switch hookEvent(raw) {
@@ -254,7 +257,15 @@ func Build(ctx context.Context, provider string, prev store.Provider) (report.Re
 		return report.Report{}, time.Time{}, "", fmt.Errorf("provedor ainda não suportado: %s", provider)
 	}
 	readAt := time.Now()
-	days, daysErr := claude.ReadDays(logsDir(), readAt)
+	// Os totais por dia vêm dos logs de sessão do Claude Code e só são lidos com a opção
+	// token_totals ligada (desligada por padrão). Desligada, o relatório vai sem days e a
+	// pasta dos logs nem é aberta; cota e renovações seguem pelo /usage.
+	var days []report.Day
+	var daysErr error
+	totals := claudeTokenTotals()
+	if totals {
+		days, daysErr = claude.ReadDays(logsDir(), readAt)
+	}
 	bins := binaries()
 	if prev.Binary != "" {
 		bins = append([]string{prev.Binary}, bins...)
@@ -266,6 +277,9 @@ func Build(ctx context.Context, provider string, prev store.Provider) (report.Re
 		return report.Report{}, readAt, bin, err
 	}
 	if len(windows) == 0 && len(days) == 0 {
+		if !totals {
+			return report.Report{}, readAt, bin, fmt.Errorf("nada lido: limites (%v)", err)
+		}
 		return report.Report{}, readAt, bin, fmt.Errorf("nada lido: limites (%v), logs (%v)", err, daysErr)
 	}
 	if err != nil {
@@ -457,6 +471,7 @@ func Status(stdout io.Writer) error {
 	_, tokenErr := store.LoadSecret("token")
 	if err != nil || tokenErr != nil {
 		fmt.Fprintln(stdout, "conexão: este computador não está conectado")
+		fmt.Fprintln(stdout, tokenTotalsLine())
 		return nil
 	}
 	fmt.Fprintf(stdout, "conexão: conectado desde %s\nservidor: %s\n", m.ConnectedAt.Local().Format("02/01/2006 15:04"), server.URL(m.Server))
@@ -466,6 +481,7 @@ func Status(stdout io.Writer) error {
 	if m.Code != "" && time.Now().Before(m.CodeExpiresAt) {
 		fmt.Fprintf(stdout, "código em aberto: %s (até %s)\n", m.Code, m.CodeExpiresAt.Local().Format("15:04"))
 	}
+	fmt.Fprintln(stdout, tokenTotalsLine())
 	for _, p := range []string{"claude", "codex", "gemini"} {
 		st := store.LoadProvider(p)
 		if st.LastReadAt.IsZero() {
@@ -481,6 +497,14 @@ func Status(stdout io.Writer) error {
 		fmt.Fprintln(stdout)
 	}
 	return nil
+}
+
+// tokenTotalsLine descreve a opção token_totals para o status.
+func tokenTotalsLine() string {
+	if claudeTokenTotals() {
+		return "totais diários de tokens do Claude: ligados (lê só as contagens de tokens dos logs de sessão locais)"
+	}
+	return "totais diários de tokens do Claude: desligados (os logs de sessão não são lidos)"
 }
 
 // Disconnect tira esta máquina da conta e apaga a conexão local.

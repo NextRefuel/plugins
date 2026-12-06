@@ -2,10 +2,10 @@
   "name": "nextrefuel",
   "displayName": "NextRefuel",
   "description": "Follow your Antigravity quota usage (Gemini and third-party models) on your phone.",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "logo": "assets/logo.svg",
   "author": { "name": "NextRefuel" },
   "repository": "https://github.com/NextRefuel/plugins",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "keywords": ["usage", "quota", "gemini", "widget"]
 }

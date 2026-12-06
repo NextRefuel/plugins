@@ -1,11 +1,18 @@
-# Proves that the nextrefuel-core binaries committed under plugins/*/bin/ are built from
-# the source in this repository.
+# Proves that the nextrefuel-core binaries the plugins download are built from the source
+# in this repository.
+#
+# The binaries are not in the repository. Each plugin has a core.lock file with the core
+# version and the SHA-256 of the binary for each system; on first use, the plugin's
+# launcher (run.sh / run.cmd) downloads its binary from the GitHub Release of that version
+# and refuses it unless the hash matches core.lock.
 #
 # - On every push and pull request to main: run the tests (on Windows), rebuild all 6
-#   binaries with build.sh (on Linux) and fail if any byte differs from the committed
-#   binaries or SHA256SUMS.
+#   binaries with build.sh (on Linux) and fail if the hashes in any core.lock differ from
+#   the rebuild, or if the version in core.lock is not the core version.
 # - On a version tag (v*): do the same check, then publish a GitHub Release with the 6
-#   binaries, a SHA256SUMS file and signed build provenance attestations.
+#   rebuilt binaries, a SHA256SUMS file and signed build provenance attestations. The
+#   release files are checked against core.lock before upload, so the Release holds exactly
+#   the bytes the plugins expect.
 #
 # The build is reproducible: CGO_ENABLED=0, -trimpath, -buildvcs=false and an empty build
 # ID, with the exact Go version from the "go" line of go.mod. Any machine with that Go
@@ -51,8 +58,8 @@ jobs:
           go test ./...
 
   verify:
-    # Rebuilding on Linux, while the committed binaries are built on Windows, also shows
-    # that the result does not depend on the build machine.
+    # Rebuilding on Linux, while core.lock is usually written on Windows, also shows that
+    # the result does not depend on the build machine.
     name: Check reproducible binaries
     runs-on: ubuntu-24.04
     steps:
@@ -78,18 +85,64 @@ jobs:
           test "$want" = "$have"
 
       - name: Rebuild all binaries
+        # Writes dist/ (ignored by git) and rewrites plugins/*/core.lock.
         run: sh build.sh
 
-      - name: Committed binaries and SHA256SUMS must match the rebuild
+      - name: core.lock files must match the rebuild
         run: |
-          sha256sum -c SHA256SUMS
+          version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' core/internal/run/run.go)"
+          test -n "$version"
+          for plugin in plugins/*/; do
+            [ -f "${plugin}run.sh" ] || continue
+            lock="${plugin}core.lock"
+            echo "== $lock"
+            test -f "$lock"
+            locked="$(sed -n 's/^version //p' "$lock")"
+            if [ "$locked" != "$version" ]; then
+              echo "::error file=$lock::core.lock has version '$locked', core/internal/run/run.go has '$version'. Run ./build.sh and commit the core.lock files."
+              exit 1
+            fi
+            test "$(grep -c '^[0-9a-f]\{64\}  nextrefuel-core-' "$lock")" -eq 6
+            # Every hash in core.lock must be the hash of the binary just built.
+            (cd dist && grep '^[0-9a-f]\{64\}  ' "../$lock" | sha256sum --check --strict)
+          done
           if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::The committed binaries or SHA256SUMS do not match a rebuild from source. Run ./build.sh with the Go version in go.mod and commit the result."
+            echo "::error::The committed core.lock files do not match a rebuild from source. Run ./build.sh with the Go version in go.mod and commit the core.lock files."
             git status --short
-            git diff --stat
+            git diff
             exit 1
           fi
-          echo "All committed binaries are byte-identical to the rebuild."
+          echo "Every core.lock matches the rebuild byte for byte."
+
+      - name: A published release of this version must hold the same binaries
+        # A release is never replaced. If v<version> is already published with other
+        # bytes, the launchers would refuse every download: the core changed without a new
+        # version.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -n 's/^version //p' plugins/claude/core.lock)"
+          if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output "$RUNNER_TEMP/released.sums" 2>/dev/null; then
+            if ! grep '^[0-9a-f]\{64\}  ' plugins/claude/core.lock | cmp -s - "$RUNNER_TEMP/released.sums"; then
+              echo "::error::Release v$version is already published with other binaries. Raise Version in core/internal/run/run.go, run ./build.sh and commit the core.lock files."
+              diff <(grep '^[0-9a-f]\{64\}  ' plugins/claude/core.lock) "$RUNNER_TEMP/released.sums" || true
+              exit 1
+            fi
+            echo "Release v$version is published and matches core.lock."
+          else
+            echo "::warning::No release v$version found. The plugins download the core from it: push the tag v$version before (or together with) this commit on main."
+          fi
+
+      - name: No large files in the plugin folders
+        # The binaries are downloaded, not committed. Plugin directories refuse files of
+        # 5 MiB or more, so a binary added back by mistake fails here.
+        run: |
+          big="$(find plugins -type f -size +5242879c)"
+          if [ -n "$big" ]; then
+            echo "::error::Files of 5 MiB or more in plugins/:"
+            echo "$big"
+            exit 1
+          fi
 
   release:
     name: Release with provenance
@@ -119,33 +172,31 @@ jobs:
           version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' core/internal/run/run.go)"
           echo "tag: $TAG, core: v$version"
           test "$TAG" = "v$version"
+          for lock in plugins/*/core.lock; do
+            echo "$lock: v$(sed -n 's/^version //p' "$lock")"
+            test "$(sed -n 's/^version //p' "$lock")" = "$version"
+          done
 
-      - name: Rebuild and compare with the committed binaries
+      - name: Rebuild
         env:
           GOTOOLCHAIN: local
         run: |
           test "$(go env GOVERSION)" = "go$(sed -n 's/^go \([0-9.]*\)$/\1/p' go.mod)"
           sh build.sh
-          sha256sum -c SHA256SUMS
           test -z "$(git status --porcelain)"
 
-      - name: Collect release files
-        # Release assets are the committed binaries under unique names. They are the same
-        # bytes as plugins/*/bin/<os>-<arch>/nextrefuel-core[.exe], so the attestations
-        # also verify the copies installed with the plugins.
+      - name: Release files must be exactly what core.lock promises
+        # dist/ holds the 6 binaries under their release names and SHA256SUMS. The
+        # launchers download these names and check them against core.lock, so the release
+        # must hold the same bytes.
         run: |
-          mkdir dist
-          for dir in plugins/claude/bin/*/; do
-            target="$(basename "$dir")"
-            for f in "$dir"nextrefuel-core*; do
-              name="$(basename "$f")"
-              cp "$f" "dist/${name%.exe}-$target${name#nextrefuel-core}"
-            done
-          done
           cd dist
-          sha256sum nextrefuel-core-* > SHA256SUMS
-          cat SHA256SUMS
+          for lock in ../plugins/*/core.lock; do
+            grep '^[0-9a-f]\{64\}  ' "$lock" | cmp - SHA256SUMS
+          done
+          sha256sum --check --strict SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 6
+          cat SHA256SUMS
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -157,7 +208,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* \
+          gh release create "$TAG" dist/nextrefuel-core-* dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "$TAG" \

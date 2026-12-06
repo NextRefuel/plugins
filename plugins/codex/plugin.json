@@ -1,12 +1,12 @@
 {
   "name": "nextrefuel",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "Follow your Codex quota usage on your phone.",
   "author": {
     "name": "NextRefuel"
   },
   "repository": "https://github.com/NextRefuel/plugins",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "keywords": [
     "usage",
     "quota",

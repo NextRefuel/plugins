@@ -1,9 +1,33 @@
 {
   "name": "nextrefuel",
-  "version": "0.3.5",
-  "description": "Follow your Claude Code quota usage on your phone. Sends only percentages, reset times and token totals; never conversations, files or project names.",
-  "author": { "name": "NextRefuel" },
-  "homepage": "https://nextrefuel.dev",
+  "version": "0.4.0",
+  "description": "Follow your Claude Code quota usage on your phone. Sends only usage percentages and reset times (daily token totals only if you turn them on); never conversations, files or project names.",
+  "author": {
+    "name": "NextRefuel"
+  },
+  "homepage": "https://github.com/NextRefuel/plugins",
   "repository": "https://github.com/NextRefuel/plugins",
-  "keywords": ["usage", "quota", "rate-limits", "widget"]
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "network": {
+    "hosts": [
+      "token-widget-server.henrique-messiasit.workers.dev",
+      "github.com",
+      "release-assets.githubusercontent.com"
+    ]
+  },
+  "keywords": [
+    "usage",
+    "quota",
+    "rate-limits",
+    "widget"
+  ],
+  "userConfig": {
+    "token_totals": {
+      "type": "boolean",
+      "title": "Send daily token totals",
+      "description": "Off by default. When on, NextRefuel reads the token counts from your local Claude Code session logs (~/.claude/projects) and sends one total per day. It reads only the numbers, never conversation text, file contents or project names. Quotas and reset times work without it.",
+      "default": false
+    }
+  }
 }

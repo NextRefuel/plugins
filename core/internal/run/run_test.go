@@ -70,9 +70,14 @@ func setup(t *testing.T) *fakeServer {
 	t.Setenv(claude.InnerEnv, "")
 	t.Setenv("LANG", "pt_BR.UTF-8")
 	t.Setenv("CLAUDE_CODE_EXECPATH", "")
+	// Fora de um gancho do Claude Code: a opção token_totals vem do que foi gravado.
+	t.Setenv(tokenTotalsEnv, "")
+	t.Setenv(pluginRootEnv, "")
 	pct, in := 16.0, int64(3600)
+	// Caminho montado com o separador do sistema, para a versão sair dele em qualquer SO.
+	bin := filepath.Join(string(filepath.Separator)+"x", "claude-code", "2.1.335", "abc", "claude.exe")
 	readLimits = func(context.Context, []string, string) ([]report.Window, string, error) {
-		return []report.Window{{Key: "five_hour", Percent: &pct, ResetsInS: &in, WindowS: 18000}}, `C:\x\claude-code\2.1.335\abc\claude.exe`, nil
+		return []report.Window{{Key: "five_hour", Percent: &pct, ResetsInS: &in, WindowS: 18000}}, bin, nil
 	}
 	binaries = func() []string { return nil }
 	logsDir = func() string { return t.TempDir() }
@@ -394,5 +399,129 @@ func TestPhonesText(t *testing.T) {
 	none := phonesText("codex", nil, now, true)
 	if !strings.Contains(none, "nenhum celular conectado") || !strings.Contains(none, "rode `$nextrefuel:init`") {
 		t.Errorf("sem celular:\n%s", none)
+	}
+}
+
+// logsWithToday cria uma pasta de logs do Claude Code com uma resposta de hoje e devolve a
+// pasta e a data de hoje no fuso da máquina.
+func logsWithToday(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "C--projeto")
+	os.MkdirAll(dir, 0o755)
+	now := time.Now()
+	line := `{"timestamp":"` + now.UTC().Format(time.RFC3339) + `","requestId":"r1","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":2,"cache_read_input_tokens":100}}}`
+	os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(line+"\n"), 0o600)
+	return root, now.Format("2006-01-02")
+}
+
+// Opção token_totals desligada (o padrão): o relatório vai sem days e a pasta dos logs de
+// sessão nem é consultada, dentro e fora do gancho.
+func TestTokenTotalsOffByDefault(t *testing.T) {
+	f := setup(t)
+	root, _ := logsWithToday(t)
+	logsDir = func() string {
+		t.Error("com a opção desligada a pasta dos logs não pode ser consultada")
+		return root
+	}
+	hook(t, "SessionStart")
+
+	// Fora do gancho, sem nada gravado.
+	if err := Report("claude", true); err != nil {
+		t.Fatal(err)
+	}
+	// Dentro do gancho, sem valor gravado no Claude Code: a variável não existe.
+	t.Setenv(pluginRootEnv, filepath.Join(t.TempDir(), "plugin"))
+	hook(t, "Stop")
+	if err := Report("claude", true); err != nil {
+		t.Fatal(err)
+	}
+	// Valor gravado como false.
+	t.Setenv(tokenTotalsEnv, "false")
+	hook(t, "Stop")
+	if err := Report("claude", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reports) != 3 {
+		t.Fatalf("esperava 3 envios, veio %d", len(f.reports))
+	}
+	for i, r := range f.reports {
+		if _, ok := r["days"]; ok {
+			t.Errorf("envio %d com days: %v", i, r)
+		}
+		if w, _ := r["windows"].([]any); len(w) != 1 {
+			t.Errorf("envio %d sem a cota: %v", i, r)
+		}
+	}
+	if s := store.LoadSettings(); s.ClaudeTokenTotals {
+		t.Error("a opção não pode ficar ligada")
+	}
+
+	var out bytes.Buffer
+	if err := Show("claude", &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), `"days"`) {
+		t.Errorf("show com days: %s", out.String())
+	}
+	out.Reset()
+	Status(&out)
+	if !strings.Contains(out.String(), "tokens do Claude: desligados") {
+		t.Errorf("status sem a opção: %s", out.String())
+	}
+}
+
+// Opção ligada: days como antes. O gancho grava a opção para os comandos rodados fora
+// dele (show, status), e desligar depois volta a não consultar os logs.
+func TestTokenTotalsOnReadsLogs(t *testing.T) {
+	f := setup(t)
+	root, today := logsWithToday(t)
+	reads := 0
+	logsDir = func() string { reads++; return root }
+
+	t.Setenv(pluginRootEnv, filepath.Join(t.TempDir(), "plugin"))
+	t.Setenv(tokenTotalsEnv, "true")
+	hook(t, "SessionStart")
+	if err := Report("claude", true); err != nil {
+		t.Fatal(err)
+	}
+	days, _ := f.reports[0]["days"].([]any)
+	if len(days) != claude.Days {
+		t.Fatalf("esperava %d dias, veio %v", claude.Days, f.reports[0])
+	}
+	last := days[len(days)-1].(map[string]any)
+	if last["date"] != today || last["tokens"].(float64) != 17 || last["cache_read"].(float64) != 100 {
+		t.Errorf("hoje: %v", last)
+	}
+
+	// Fora do gancho: vale o que o gancho gravou.
+	t.Setenv(pluginRootEnv, "")
+	t.Setenv(tokenTotalsEnv, "")
+	var out bytes.Buffer
+	if err := Show("claude", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"days"`) {
+		t.Errorf("show sem days: %s", out.String())
+	}
+	out.Reset()
+	Status(&out)
+	if !strings.Contains(out.String(), "tokens do Claude: ligados") {
+		t.Errorf("status sem a opção: %s", out.String())
+	}
+
+	// O usuário desliga a opção: o próximo gancho grava, e nada mais consulta os logs.
+	t.Setenv(pluginRootEnv, filepath.Join(t.TempDir(), "plugin"))
+	t.Setenv(tokenTotalsEnv, "false")
+	hook(t, "Stop")
+	t.Setenv(pluginRootEnv, "")
+	t.Setenv(tokenTotalsEnv, "")
+	before := reads
+	out.Reset()
+	if err := Show("claude", &out); err != nil {
+		t.Fatal(err)
+	}
+	if reads != before || strings.Contains(out.String(), `"days"`) {
+		t.Errorf("desligada, os logs foram consultados (%d vezes) ou days saiu: %s", reads-before, out.String())
 	}
 }

@@ -44,6 +44,14 @@ type Provider struct {
 	LastError    string       `json:"last_error,omitempty"`
 }
 
+// Settings guarda as opções do usuário vistas pelo último gancho, para os comandos rodados
+// fora da CLI (show, status, report manual). Não é estado da conexão: Forget não apaga.
+type Settings struct {
+	// ClaudeTokenTotals espelha a opção token_totals do plugin do Claude Code: somar os
+	// tokens por dia lendo os logs de sessão locais. Desligada por padrão.
+	ClaudeTokenTotals bool `json:"claude_token_totals"`
+}
+
 func path(parts ...string) string { return filepath.Join(append([]string{Dir()}, parts...)...) }
 
 func load(file string, v any) error {
@@ -85,6 +93,15 @@ func LoadProvider(name string) Provider {
 }
 
 func SaveProvider(name string, p Provider) error { return save(path("state", name+".json"), p) }
+
+// LoadSettings devolve as opções gravadas; sem arquivo, tudo desligado.
+func LoadSettings() Settings {
+	var s Settings
+	_ = load(path("settings.json"), &s)
+	return s
+}
+
+func SaveSettings(s Settings) error { return save(path("settings.json"), s) }
 
 // Forget apaga a conexão local: token, estado da máquina e envios anteriores.
 func Forget() error {

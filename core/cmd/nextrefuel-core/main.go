@@ -1,5 +1,6 @@
 // nextrefuel-core: o núcleo dos plugins do NextRefuel. Lê o uso das CLIs de IA nesta
-// máquina e envia só os números (percentuais, renovações e totais de tokens) ao celular.
+// máquina e envia só os números (percentuais, renovações e, se a opção token_totals do
+// plugin do Claude Code estiver ligada, totais de tokens por dia) ao celular.
 //
 //	nextrefuel-core hook <provedor>        chamado pelo gancho da CLI (lê o evento da entrada)
 //	nextrefuel-core report --provider <p>  lê e envia agora (respeita o intervalo mínimo)
