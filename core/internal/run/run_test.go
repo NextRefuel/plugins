@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,12 +45,14 @@ func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.auth = append(f.auth, r.Header.Get("authorization"))
-	authed := r.Header.Get("authorization") == "Bearer tok-1" && !f.revoked
+	// Cada registro é uma conta nova, com outro token; só o último vale.
+	authed := r.Header.Get("authorization") == fmt.Sprintf("Bearer tok-%d", f.register) && !f.revoked
 	switch {
 	case r.Method == "POST" && r.URL.Path == "/register":
 		f.register++
+		f.revoked, f.open, f.used = false, "", false
 		w.WriteHeader(201)
-		io.WriteString(w, `{"user_id":"u1","collector_token":"tok-1"}`)
+		fmt.Fprintf(w, `{"user_id":"u%d","collector_token":"tok-%d"}`, f.register, f.register)
 	case r.Method == "POST" && r.URL.Path == "/pair/start" && authed:
 		var body struct {
 			Code string `json:"code"`
@@ -66,6 +69,12 @@ func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&body)
 		f.reports = append(f.reports, body)
 		json.NewEncoder(w).Encode(map[string]any{"status": "mudou", "phones": f.phones})
+	case r.Method == "GET" && r.URL.Path == "/v2/phones" && authed:
+		phones := []map[string]any{}
+		for i := 0; i < f.phones; i++ {
+			phones = append(phones, map[string]any{"id": fmt.Sprintf("p%d", i), "connected_at": time.Now().UTC()})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"phones": phones})
 	case r.Method == "DELETE" && r.URL.Path == "/v2/machine" && authed:
 		f.revoked = true
 		io.WriteString(w, `{"ok":true}`)
@@ -672,15 +681,35 @@ func TestOfflineKeepsOpenCode(t *testing.T) {
 }
 
 // Conta excluída no servidor: não mostra o código guardado e apaga a conexão.
+// Conta excluída no app: o código guardado não aparece, a máquina se registra de novo na
+// mesma chamada e o primeiro pedido depois da exclusão já mostra um código da conta nova.
 func TestRevokedDropsOpenCode(t *testing.T) {
 	f := setup(t)
-	mustCode(t, false)
+	old, _ := mustCode(t, false)
 	ageCode(t)
 	f.revoked = true
-	if code, _, err := ensureCode(context.Background(), false); err == nil || code != "" {
-		t.Fatalf("esperava erro, veio %q %v", code, err)
+	code, _ := mustCode(t, false)
+	if code == "" || code == old {
+		t.Fatalf("esperava um código novo, veio %q (antigo %q)", code, old)
 	}
-	if _, err := store.LoadSecret("token"); err == nil {
-		t.Fatal("o token deveria ter sido apagado")
+	if f.register != 2 {
+		t.Fatalf("esperava um novo registro, houve %d", f.register)
+	}
+	if token, err := store.LoadSecret("token"); err != nil || token != "tok-2" {
+		t.Fatalf("o token da conta nova deveria estar no cofre: %q %v", token, err)
+	}
+}
+
+// Conta excluída no app: o próximo envio esquece a conexão, e a sessão seguinte conecta
+// de novo e mostra o código.
+func TestDeletedAccountShowsCodeOnNextSession(t *testing.T) {
+	f := setup(t)
+	f.phones = 1
+	hook(t, "SessionStart")
+	Report("claude", true)
+	f.revoked, f.phones = true, 0
+	Report("claude", true)
+	if out := hook(t, "SessionStart"); !strings.Contains(out, "ABCD-EFG") {
+		t.Fatalf("esperava o código na sessão seguinte, veio %q", out)
 	}
 }

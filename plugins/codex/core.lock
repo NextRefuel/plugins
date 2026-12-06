@@ -1,9 +1,9 @@
-# Núcleo do NextRefuel: versão e SHA-256 de cada binário do GitHub Release v0.4.1.
+# Núcleo do NextRefuel: versão e SHA-256 de cada binário do GitHub Release v0.4.2.
 # Gerado por build.sh. O lançador (run.sh / run.cmd) baixa o binário deste sistema e confere o hash.
-version 0.4.1
-4d8dbfb810ab5370ebc5c97747cbe8f99cad1a4917749b96c5b0afd91fc96d54  nextrefuel-core-darwin-amd64
-28d1c0cc5573716849c9637808a3a9db3dc4858181a10b6f268745a4f0c6e952  nextrefuel-core-darwin-arm64
-62795798d4bd0f9b7f52eac232fb375ac6bd6084c3e532fc2eb5b5add49fa705  nextrefuel-core-linux-amd64
-9918573a1ca8ee85a299d76757a70f2157ad8e54106864ca6b47281c06f92108  nextrefuel-core-linux-arm64
-e8cbbec969a3ee90be802939875bb311031b6306cfcc63f13f664ec3e5126421  nextrefuel-core-windows-amd64.exe
-18f2191be4bba39878f08184b37eecf3a85126a74a0880f02cf2d72dd5a18f7f  nextrefuel-core-windows-arm64.exe
+version 0.4.2
+db08cded7fad94ee82cdf8505cfe1b8d26d06ef414a9a052c16ea14cf0c01bb5  nextrefuel-core-darwin-amd64
+76b1f38331ff46308391fbc9e22e2c8390cf977aa1dd3359140fb17126889bf7  nextrefuel-core-darwin-arm64
+802f9a738dc4033ba82d6ae6d7be6c0bba8edc7362545bf119e1f383bf0f81e2  nextrefuel-core-linux-amd64
+fb0c0a2a4456fc813f3fe1da7ddabb1a982bcecea7b71df200ca5d4811cf084b  nextrefuel-core-linux-arm64
+3c02e67bb7854e3a648207cdeae111d76ca2ff98b2c353865ab17963c5e9a44c  nextrefuel-core-windows-amd64.exe
+e5e822fb53ee38570be037f17d94535e3dfaabd5548e58e161a44c96233702c9  nextrefuel-core-windows-arm64.exe

@@ -22,7 +22,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.4.1"
+var Version = "0.4.2"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -161,12 +161,15 @@ func connectionMessage(provider string) string {
 	// A contagem guardada vem do último envio e pode ser de antes de o celular se
 	// conectar: confirma no servidor antes de mostrar o código.
 	if token, err := store.LoadSecret("token"); err == nil {
-		if phones, err := server.New(server.URL(m.Server), token, Version).Phones(ctx); err == nil {
+		phones, err := server.New(server.URL(m.Server), token, Version).Phones(ctx)
+		if err == nil {
 			m.Phones, m.PhonesKnown = len(phones), true
 			store.SaveMachine(m)
 			if len(phones) > 0 {
 				return ""
 			}
+		} else if errors.Is(err, server.ErrUnauthorized) {
+			store.Forget() // conta excluída: o ensureCode abaixo conecta de novo
 		}
 	}
 	code, expires, err := ensureCode(ctx, false)
@@ -219,17 +222,29 @@ func ensureCode(ctx context.Context, fresh bool) (string, time.Time, error) {
 			}
 		}
 	}
-	c, err := connected(ctx, &m)
-	if err == nil {
-		var code string
-		var expires time.Time
-		if code, expires, err = c.PairStart(ctx, open); err == nil {
-			m.Code, m.CodeExpiresAt, m.CodeCheckedAt, m.RetryAfter = code, expires, time.Now().UTC(), time.Time{}
-			return code, expires, store.SaveMachine(m)
+	var err error
+	// Duas voltas no máximo: se a conta foi excluída (401), esquece a conexão e cria outra na
+	// mesma hora, para o primeiro /nextrefuel:init depois da exclusão já mostrar o código.
+	for attempt := 0; attempt < 2; attempt++ {
+		var c *server.Client
+		if c, err = connected(ctx, &m); err == nil {
+			var code string
+			var expires time.Time
+			if code, expires, err = c.PairStart(ctx, open); err == nil {
+				m.Code, m.CodeExpiresAt, m.CodeCheckedAt, m.RetryAfter = code, expires, time.Now().UTC(), time.Time{}
+				return code, expires, store.SaveMachine(m)
+			}
 		}
+		if !errors.Is(err, server.ErrUnauthorized) {
+			break
+		}
+		store.Log("conexão: o servidor não reconhece mais esta máquina; conecta de novo")
+		if ferr := store.Forget(); ferr != nil {
+			return "", time.Time{}, ferr
+		}
+		m, open = store.Machine{Server: server.URL(""), ConnectedAt: time.Now().UTC()}, ""
 	}
 	if errors.Is(err, server.ErrUnauthorized) {
-		store.Forget() // a conta foi excluída: começa de novo na próxima vez
 		return "", time.Time{}, err
 	}
 	if open != "" {

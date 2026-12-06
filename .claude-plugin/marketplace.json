@@ -11,7 +11,7 @@
       "name": "nextrefuel",
       "source": "./plugins/claude",
       "description": "Follow your Claude Code quota usage on your phone.",
-      "version": "0.4.1"
+      "version": "0.4.2"
     }
   ]
 }
