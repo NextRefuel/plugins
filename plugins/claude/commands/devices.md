@@ -1,6 +1,6 @@
 ---
 description: Show the phones connected to NextRefuel on this computer
-allowed-tools: Bash(sh:*)
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/run.sh" phones claude:*)
 disable-model-invocation: true
 model: haiku
 ---

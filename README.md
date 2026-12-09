@@ -143,4 +143,4 @@ A full `build.sh` also rewrites every `core.lock`. Commit them with the source c
 - License: [MIT](LICENSE). The NextRefuel name and logo are not covered by the license.
 - [Privacy policy](PRIVACY.md).
 
-Test variables: `NEXTREFUEL_SERVER` points the core at another server.
+Test variables: `NEXTREFUEL_SERVER` points the core at another NextRefuel server or at `localhost`; any other address is ignored.

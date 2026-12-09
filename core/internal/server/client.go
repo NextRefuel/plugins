@@ -24,13 +24,24 @@ import (
 // aponta para o mesmo Worker (ADR 0001) e esta linha muda.
 const Default = "https://token-widget-server.henrique-messiasit.workers.dev"
 
+// known são os únicos servidores que recebem o token do computador, fora a própria máquina
+// (testes): PROD, HML e DEV. Os endereços de nextrefuel.dev entram aqui só depois da compra
+// do domínio: até lá, outra pessoa poderia registrá-lo.
+var known = map[string]bool{
+	Default: true,
+	"https://nextrefuel-api-hml.henrique-messiasit.workers.dev": true,
+	"https://nextrefuel-api-dev.henrique-messiasit.workers.dev": true,
+}
+
 // StatusError: o servidor respondeu com erro (fora o 401).
 type StatusError struct {
 	Code    int
 	Message string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("servidor respondeu %d: %s", e.Code, e.Message) }
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("servidor respondeu %d: %s", e.Code, e.Message)
+}
 
 // ErrUnauthorized: o servidor não reconhece mais o token (computador desconectado no app
 // ou conta excluída). O núcleo apaga a conexão local.
@@ -43,8 +54,8 @@ type Client struct {
 	HTTP      *http.Client
 }
 
-// URL escolhe o servidor: a variável, o gravado na conexão, ou o padrão. Só vale endereço
-// https (ou http na própria máquina, para testes): o token do computador vai em cada envio.
+// URL escolhe o servidor: a variável, o gravado na conexão, ou o padrão. Só vale um servidor
+// do NextRefuel (ou a própria máquina, para testes): o token do computador vai em cada envio.
 func URL(saved string) string {
 	if v := strings.TrimRight(os.Getenv("NEXTREFUEL_SERVER"), "/"); v != "" && Safe(v) {
 		return v
@@ -55,21 +66,23 @@ func URL(saved string) string {
 	return Default
 }
 
-// Safe diz se o endereço pode receber o token: https, ou http só em localhost/127.0.0.1/[::1].
+// Safe diz se o endereço pode receber o token: um dos servidores conhecidos, exatamente como
+// está na lista, ou http em localhost/127.0.0.1/[::1].
 func Safe(raw string) bool {
+	if known[raw] {
+		return true
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Scheme != "http" || u.User != nil {
 		return false
 	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		host := u.Hostname()
-		return host == "localhost" || host == "127.0.0.1" || host == "::1"
-	}
-	return false
+	host := u.Hostname()
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
+
+// noRedirect: a API nunca redireciona. Seguir um redirecionamento levaria o token (mesmo
+// domínio) ou o relatório a um endereço fora da lista; a resposta 3xx vira erro em do().
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Formatos do que o servidor devolve. Nada fora disso chega à tela nem ao modelo de IA.
 var (
@@ -116,7 +129,7 @@ func IsNetwork(err error) bool {
 }
 
 func New(base, token, version string) *Client {
-	return &Client{Base: base, Token: token, UserAgent: "nextrefuel-core/" + version, HTTP: &http.Client{Timeout: 10 * time.Second}}
+	return &Client{Base: base, Token: token, UserAgent: "nextrefuel-core/" + version, HTTP: &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirect}}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {

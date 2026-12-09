@@ -1,7 +1,7 @@
 ---
 description: Welcome to NextRefuel and get the code to connect your phone
 argument-hint: "[new]"
-allowed-tools: Bash(sh:*)
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/run.sh" init claude:*)
 disable-model-invocation: true
 model: haiku
 ---
