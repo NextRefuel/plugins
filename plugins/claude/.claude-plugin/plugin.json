@@ -1,6 +1,6 @@
 {
   "name": "nextrefuel",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Follow your Claude Code quota usage on your phone. Sends only usage percentages and reset times (daily token totals only if you turn them on); never conversations, files or project names.",
   "author": {
     "name": "NextRefuel"
