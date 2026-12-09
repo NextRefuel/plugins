@@ -3,13 +3,27 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
+
+// secretTimeout: o secret-tool espera o chaveiro destravar; numa sessão sem tela (SSH,
+// cron) isso não acontece e o gancho ficaria parado. Passado o prazo, vale o arquivo 0600.
+const secretTimeout = 3 * time.Second
+
+func secretTool(args ...string) *exec.Cmd {
+	ctx, cancel := context.WithTimeout(context.Background(), secretTimeout)
+	cmd := exec.CommandContext(ctx, "secret-tool", args...)
+	cmd.Cancel = func() error { cancel(); return cmd.Process.Kill() }
+	time.AfterFunc(secretTimeout+time.Second, cancel)
+	return cmd
+}
 
 // macOS: Keychain pelo `security -i`, que lê os comandos da entrada padrão (o token não
 // aparece na lista de processos). Linux: libsecret pelo `secret-tool`; sem ele, um
@@ -24,7 +38,7 @@ func SaveSecret(name, value string) error {
 		cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n", service, name, value))
 		return cmd.Run()
 	case hasSecretTool():
-		cmd := exec.Command("secret-tool", "store", "--label=NextRefuel", "service", service, "account", name)
+		cmd := secretTool("store", "--label=NextRefuel", "service", service, "account", name)
 		cmd.Stdin = strings.NewReader(value)
 		if cmd.Run() == nil {
 			return nil
@@ -40,7 +54,7 @@ func LoadSecret(name string) (string, error) {
 	case runtime.GOOS == "darwin":
 		out, err = exec.Command("security", "find-generic-password", "-s", service, "-a", name, "-w").Output()
 	case hasSecretTool():
-		out, err = exec.Command("secret-tool", "lookup", "service", service, "account", name).Output()
+		out, err = secretTool("lookup", "service", service, "account", name).Output()
 		if err != nil || len(out) == 0 {
 			out, err = os.ReadFile(path("secret", name))
 		}

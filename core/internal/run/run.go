@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"nextrefuel.dev/plugins/core/internal/claude"
@@ -29,6 +30,9 @@ const (
 	MinInterval  = 2 * time.Minute
 	usageTimeout = 20 * time.Second
 	hookNetwork  = 4 * time.Second
+	// hookWelcome: a tela de boas-vindas pelo gancho segura a mensagem do usuário; passado
+	// esse prazo, o comando segue e mostra a tela pelo caminho normal.
+	hookWelcome = 3 * time.Second
 	// retryAfter: depois de uma falha de rede ao conectar, as sessões seguintes não
 	// esperam o servidor de novo antes desse tempo.
 	retryAfter = 15 * time.Minute
@@ -92,7 +96,7 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 		// Boas-vindas no Claude Code (terminal) e no Codex: em cores, como mensagem do
 		// gancho, que a CLI mostra como está; a resposta do modelo fica numa linha só.
 		if prompt := hookString(raw, "prompt"); (provider == "claude" && terminal() || provider == "codex") && welcomeCommand(provider, prompt) {
-			if w, err := loadWelcome(provider, anotherPhone(prompt)); err == nil {
+			if w, err := loadWelcome(provider, anotherPhone(prompt), hookWelcome); err == nil {
 				out := map[string]any{"systemMessage": welcomeANSI(w)}
 				if provider == "codex" {
 					// O modelo do Codex não vê a mensagem do gancho: sem este contexto, a
@@ -108,7 +112,7 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 		// também apareceria, mas com ⚠; decisão de 05/12/2026. A mensagem fica no histórico
 		// da conversa.
 		if input := hookString(raw, "lastUserInput"); provider == "gemini" && hookNumber(raw, "invocationNum") == 0 && welcomeCommand(provider, input) {
-			if w, err := loadWelcome(provider, anotherPhone(input)); err == nil {
+			if w, err := loadWelcome(provider, anotherPhone(input), hookWelcome); err == nil {
 				json.NewEncoder(stdout).Encode(map[string]any{
 					"injectSteps":         []any{map[string]any{"userMessage": welcomeANSI(w)}},
 					"terminationBehavior": "terminate",
@@ -181,9 +185,13 @@ func connectionMessage(provider string) string {
 	code, expires, err := ensureCode(ctx, false)
 	if err != nil {
 		store.Log("conexão: %v", err)
-		m, _ = store.LoadMachine()
-		m.RetryAfter = time.Now().Add(retryAfter)
-		store.SaveMachine(m)
+		// Só espera para tentar de novo quando o problema é a rede ou o servidor; um erro
+		// local (cofre, disco) não deve calar o código por 15 minutos.
+		if server.IsNetwork(err) {
+			m, _ = store.LoadMachine()
+			m.RetryAfter = time.Now().Add(retryAfter)
+			store.SaveMachine(m)
+		}
 		return ""
 	}
 	return codeMessage(provider, code, expires)
@@ -304,8 +312,21 @@ func connected(ctx context.Context, m *store.Machine) (*server.Client, error) {
 
 // ---------- leitura e envio ----------
 
-// Build lê o provedor e monta o relatório. Devolve também o binário que respondeu.
+// Build lê o provedor e monta o relatório. Devolve também o binário que respondeu. Uma
+// janela com valor fora do contrato sai sozinha; as outras seguem.
 func Build(ctx context.Context, provider string, prev store.Provider) (report.Report, time.Time, string, error) {
+	r, readAt, bin, err := build(ctx, provider, prev)
+	if err == nil {
+		var dropped []string
+		r.Windows, dropped = report.CleanWindows(r.Windows)
+		if len(dropped) > 0 {
+			store.Log("%s: janelas descartadas (%s)", provider, strings.Join(dropped, ", "))
+		}
+	}
+	return r, readAt, bin, err
+}
+
+func build(ctx context.Context, provider string, prev store.Provider) (report.Report, time.Time, string, error) {
 	switch provider {
 	case "claude":
 	case "gemini":
@@ -331,7 +352,11 @@ func Build(ctx context.Context, provider string, prev store.Provider) (report.Re
 	}
 	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
-	windows, bin, err := readLimits(ctx, dedupe(bins), os.TempDir())
+	dir, err := store.RunDir()
+	if err != nil {
+		return report.Report{}, readAt, "", fmt.Errorf("pasta de trabalho: %w", err)
+	}
+	windows, bin, err := readLimits(ctx, dedupe(bins), dir)
 	if errors.Is(err, claude.ErrConversation) {
 		return report.Report{}, readAt, bin, err
 	}
@@ -372,7 +397,11 @@ func buildGemini(ctx context.Context, prev store.Provider) (report.Report, time.
 	}
 	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
-	windows, bin, err := readGeminiLimits(ctx, dedupe(bins), os.TempDir())
+	dir, err := store.RunDir()
+	if err != nil {
+		return report.Report{}, readAt, "", fmt.Errorf("pasta de trabalho: %w", err)
+	}
+	windows, bin, err := readGeminiLimits(ctx, dedupe(bins), dir)
 	if err != nil {
 		return report.Report{}, readAt, bin, err
 	}

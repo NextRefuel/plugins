@@ -89,6 +89,9 @@ func parseReset(text, zone string, now time.Time) (time.Time, bool) {
 	}
 	local := now.In(loc)
 	text = strings.Join(strings.Fields(strings.ReplaceAll(text, " at ", ", ")), " ")
+	if text == "" {
+		return time.Time{}, false
+	}
 	text = strings.ToUpper(text[:1]) + strings.ToLower(text[1:]) // "dec" e "DEC" também
 	text = strings.NewReplacer("am", "AM", "pm", "PM").Replace(text)
 	for _, layout := range []string{"Jan 2, 3:04PM", "Jan 2, 3PM"} {
@@ -227,7 +230,9 @@ func ReadLimits(ctx context.Context, binaries []string, dir string) ([]report.Wi
 	for _, bin := range binaries {
 		start := time.Now()
 		cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json",
-			"--no-session-persistence", "--max-turns", "1", "--tools", "")
+			"--no-session-persistence", "--max-turns", "1", "--tools", "",
+			// Nada de configuração de projeto ou local: só a do usuário vale aqui.
+			"--setting-sources", "user")
 		cmd.Dir = dir
 		cmd.Env = ChildEnv(os.Environ())
 		hide(cmd)

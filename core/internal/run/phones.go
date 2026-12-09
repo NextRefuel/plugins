@@ -83,7 +83,7 @@ func phonesText(provider string, phones []server.Phone, now time.Time, pt bool) 
 		b.WriteString("| Phone | Identifier | Connected on | Last activity | Notifications |\n|---|---|---|---|---|\n")
 	}
 	for _, p := range phones {
-		name := strings.TrimSpace(strings.NewReplacer("|", "/", "`", "'", "\n", " ", "\r", " ").Replace(p.Name))
+		name := server.CleanName(p.Name)
 		if name == "" {
 			name = map[bool]string{true: "Celular sem nome", false: "Unnamed phone"}[pt]
 		}

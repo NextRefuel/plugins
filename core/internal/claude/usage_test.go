@@ -138,3 +138,11 @@ func TestReadDaysWithoutLogs(t *testing.T) {
 		t.Fatalf("sem pasta deveria dar erro: %v %v", days, err)
 	}
 }
+
+func TestParseResetEmpty(t *testing.T) {
+	for _, text := range []string{"", "   ", " at "} {
+		if _, ok := parseReset(text, "", time.Now()); ok {
+			t.Errorf("parseReset(%q) deveria falhar sem pânico", text)
+		}
+	}
+}

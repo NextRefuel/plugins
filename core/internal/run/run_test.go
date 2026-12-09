@@ -46,13 +46,13 @@ func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.auth = append(f.auth, r.Header.Get("authorization"))
 	// Cada registro é uma conta nova, com outro token; só o último vale.
-	authed := r.Header.Get("authorization") == fmt.Sprintf("Bearer tok-%d", f.register) && !f.revoked
+	authed := r.Header.Get("authorization") == fmt.Sprintf("Bearer tok-%d-0123456789abcdefgh", f.register) && !f.revoked
 	switch {
 	case r.Method == "POST" && r.URL.Path == "/register":
 		f.register++
 		f.revoked, f.open, f.used = false, "", false
 		w.WriteHeader(201)
-		fmt.Fprintf(w, `{"user_id":"u%d","collector_token":"tok-%d"}`, f.register, f.register)
+		fmt.Fprintf(w, `{"user_id":"u%d","collector_token":"tok-%d-0123456789abcdefgh"}`, f.register, f.register)
 	case r.Method == "POST" && r.URL.Path == "/pair/start" && authed:
 		var body struct {
 			Code string `json:"code"`
@@ -415,7 +415,7 @@ func TestPhonesText(t *testing.T) {
 		{ID: "0f0f0f0f0f0f", Name: "x|y`z", ConnectedAt: now.Add(-50 * time.Hour)},
 	}
 	out := phonesText("claude", phones, now, true)
-	for _, want := range []string{"celulares conectados (2)", "| POCO X3 Pro | `A1B2C3` |", "há 3 min | ativas |", "| x/y'z | `0F0F0F` |", "nenhuma ainda | desligadas |", "`/nextrefuel:init`"} {
+	for _, want := range []string{"celulares conectados (2)", "| POCO X3 Pro | `A1B2C3` |", "há 3 min | ativas |", "| x y z | `0F0F0F` |", "nenhuma ainda | desligadas |", "`/nextrefuel:init`"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("faltou %q em:\n%s", want, out)
 		}
@@ -629,7 +629,7 @@ func TestOldServerIgnoresCode(t *testing.T) {
 	ageCode(t)
 	var out bytes.Buffer
 	Hook("claude", strings.NewReader(`{"hook_event_name":"UserPromptSubmit","prompt":"/nextrefuel:init"}`), &out)
-	w, err := loadWelcome("claude", false)
+	w, err := loadWelcome("claude", false, 15*time.Second)
 	if err != nil || !strings.Contains(out.String(), "ABCD-EFG2") || w.code != "ABCD-EFG2" || f.codes != 2 {
 		t.Fatalf("gancho %q, comando %q (%v), %d códigos", out.String(), w.code, err, f.codes)
 	}
@@ -695,7 +695,7 @@ func TestRevokedDropsOpenCode(t *testing.T) {
 	if f.register != 2 {
 		t.Fatalf("esperava um novo registro, houve %d", f.register)
 	}
-	if token, err := store.LoadSecret("token"); err != nil || token != "tok-2" {
+	if token, err := store.LoadSecret("token"); err != nil || token != "tok-2-0123456789abcdefgh" {
 		t.Fatalf("o token da conta nova deveria estar no cofre: %q %v", token, err)
 	}
 }
@@ -724,7 +724,7 @@ func TestWelcomeWhenAlreadyConnected(t *testing.T) {
 	codes := f.codes
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
 
-	w, err := loadWelcome("gemini", false)
+	w, err := loadWelcome("gemini", false, 15*time.Second)
 	if err != nil || w.code != "" || len(w.phones) != 1 || f.codes != codes {
 		t.Fatalf("esperava tela de conectado sem código: %+v %v (%d códigos)", w, err, f.codes-codes)
 	}
@@ -740,7 +740,7 @@ func TestWelcomeWhenAlreadyConnected(t *testing.T) {
 		t.Errorf("Markdown:\n%s", md)
 	}
 
-	another, err := loadWelcome("gemini", true)
+	another, err := loadWelcome("gemini", true, 15*time.Second)
 	if err != nil || another.code == "" || len(another.phones) != 0 {
 		t.Fatalf("\"novo\" deveria dar código: %+v %v", another, err)
 	}

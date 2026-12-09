@@ -22,6 +22,21 @@ func Dir() string {
 	return filepath.Join(home, ".nextrefuel")
 }
 
+// RunDir é a pasta de trabalho das CLIs chamadas pelo núcleo (claude -p, agy -p): fica
+// dentro da pasta do NextRefuel, só com acesso do usuário. Na pasta temporária comum, outro
+// usuário da máquina podia deixar ali um CLAUDE.md ou uma configuração de projeto que a CLI
+// leria como instrução.
+func RunDir() (string, error) {
+	dir := path("run")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // Machine é o estado da conexão desta máquina. Nada aqui é secreto.
 type Machine struct {
 	Server        string    `json:"server"`
@@ -72,11 +87,7 @@ func save(file string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, file)
+	return replaceFile(file, raw)
 }
 
 func LoadMachine() (Machine, error) {

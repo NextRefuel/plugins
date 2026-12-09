@@ -75,11 +75,11 @@ type welcomeInfo struct {
 	others []string
 }
 
-func loadWelcome(provider string, another bool) (welcomeInfo, error) {
+func loadWelcome(provider string, another bool, timeout time.Duration) (welcomeInfo, error) {
 	if products[provider] == "" {
 		provider = "claude"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	w := welcomeInfo{provider: provider, pt: portuguese()}
 	// Já conectado: não gera código. Um código na tela, com o uso já chegando ao celular,
@@ -132,7 +132,7 @@ func sendingProducts(provider string) []string {
 // cores; aqui sai só a linha que a CLI repete. Fora do terminal sai o texto completo em
 // Markdown.
 func Welcome(provider string, another bool, stdout io.Writer) error {
-	w, err := loadWelcome(provider, another)
+	w, err := loadWelcome(provider, another, 15*time.Second)
 	switch {
 	case err != nil:
 		fmt.Fprint(stdout, map[bool]string{
@@ -218,7 +218,7 @@ func connectedLines(w welcomeInfo, paint, bold func(string) string) []string {
 			}[w.pt])
 			break
 		}
-		name := strings.TrimSpace(p.Name)
+		name := server.CleanName(p.Name)
 		if w.pt {
 			if name == "" {
 				name = "Celular sem nome"

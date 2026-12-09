@@ -95,6 +95,20 @@ func (r Report) Validate() error {
 	case r.Plan != "" && !Plans[r.Plan]:
 		return fmt.Errorf("plan fora da lista")
 	}
+	if err := r.windowsError(); err != nil {
+		return err
+	}
+	dates := map[string]bool{}
+	for _, d := range r.Days {
+		if !datePattern.MatchString(d.Date) || dates[d.Date] || d.Tokens < 0 || d.CacheRead < 0 {
+			return fmt.Errorf("dia inválido ou repetido")
+		}
+		dates[d.Date] = true
+	}
+	return nil
+}
+
+func (r Report) windowsError() error {
 	keys := map[string]bool{}
 	for _, w := range r.Windows {
 		if !keyPattern.MatchString(w.Key) || keys[w.Key] {
@@ -111,14 +125,26 @@ func (r Report) Validate() error {
 			return fmt.Errorf("window_s fora do intervalo")
 		}
 	}
-	dates := map[string]bool{}
-	for _, d := range r.Days {
-		if !datePattern.MatchString(d.Date) || dates[d.Date] || d.Tokens < 0 || d.CacheRead < 0 {
-			return fmt.Errorf("dia inválido ou repetido")
-		}
-		dates[d.Date] = true
-	}
 	return nil
+}
+
+// CleanWindows tira as janelas que o contrato recusaria (chave inválida ou repetida, valor
+// fora da faixa), para uma leitura estranha não derrubar o relatório inteiro. Devolve as
+// que ficaram e as chaves das que saíram.
+func CleanWindows(ws []Window) ([]Window, []string) {
+	kept := make([]Window, 0, len(ws))
+	var dropped []string
+	keys := map[string]bool{}
+	for _, w := range ws {
+		probe := Report{V: Version, Windows: []Window{w}}
+		if keys[w.Key] || probe.windowsError() != nil || len(kept) == MaxWindows {
+			dropped = append(dropped, fmt.Sprintf("%q", w.Key))
+			continue
+		}
+		keys[w.Key] = true
+		kept = append(kept, w)
+	}
+	return kept, dropped
 }
 
 // Marshal valida e serializa. Nada sai sem passar por aqui.

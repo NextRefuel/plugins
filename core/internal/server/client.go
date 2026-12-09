@@ -9,16 +9,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Default é o servidor de produção. NEXTREFUEL_SERVER troca (testes, servidor local).
 // Até o domínio nextrefuel.dev existir, é o endereço do Worker; depois, api.nextrefuel.dev
 // aponta para o mesmo Worker (ADR 0001) e esta linha muda.
 const Default = "https://token-widget-server.henrique-messiasit.workers.dev"
+
+// StatusError: o servidor respondeu com erro (fora o 401).
+type StatusError struct {
+	Code    int
+	Message string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("servidor respondeu %d: %s", e.Code, e.Message) }
 
 // ErrUnauthorized: o servidor não reconhece mais o token (computador desconectado no app
 // ou conta excluída). O núcleo apaga a conexão local.
@@ -31,15 +43,76 @@ type Client struct {
 	HTTP      *http.Client
 }
 
-// URL escolhe o servidor: a variável, o gravado na conexão, ou o padrão.
+// URL escolhe o servidor: a variável, o gravado na conexão, ou o padrão. Só vale endereço
+// https (ou http na própria máquina, para testes): o token do computador vai em cada envio.
 func URL(saved string) string {
-	if v := strings.TrimRight(os.Getenv("NEXTREFUEL_SERVER"), "/"); v != "" {
+	if v := strings.TrimRight(os.Getenv("NEXTREFUEL_SERVER"), "/"); v != "" && Safe(v) {
 		return v
 	}
-	if saved != "" {
+	if saved != "" && Safe(saved) {
 		return saved
 	}
 	return Default
+}
+
+// Safe diz se o endereço pode receber o token: https, ou http só em localhost/127.0.0.1/[::1].
+func Safe(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		host := u.Hostname()
+		return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	}
+	return false
+}
+
+// Formatos do que o servidor devolve. Nada fora disso chega à tela nem ao modelo de IA.
+var (
+	codePattern  = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
+	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{20,200}$`)
+)
+
+// CleanName deixa o nome de um celular só com letras, números, espaço e pontuação simples,
+// até 40 caracteres. O nome é escrito pelo dono do celular e aparece no terminal e no
+// contexto do modelo de IA: nada de controle, Markdown, tabela ou sequência de terminal.
+func CleanName(name string) string {
+	var b strings.Builder
+	space := false
+	n := 0
+	for _, r := range name {
+		ok := unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.M, r) || strings.ContainsRune(" ._'’()+&-", r)
+		if !ok || unicode.IsSpace(r) {
+			r = ' '
+		}
+		if r == ' ' {
+			if space || b.Len() == 0 {
+				continue
+			}
+			space = true
+		} else {
+			space = false
+		}
+		if n == 40 {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// IsNetwork diz se o erro veio da rede ou do servidor (fora do ar, 5xx, 429), e não de algo
+// desta máquina.
+func IsNetwork(err error) bool {
+	var ne net.Error
+	var ue *url.Error
+	var se *StatusError
+	return errors.As(err, &ne) || errors.As(err, &ue) || errors.As(err, &se) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func New(base, token, version string) *Client {
@@ -72,7 +145,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 			Error string `json:"error"`
 		}
 		json.Unmarshal(data, &e)
-		return fmt.Errorf("servidor respondeu %d: %s", resp.StatusCode, e.Error)
+		return &StatusError{Code: resp.StatusCode, Message: e.Error}
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -89,8 +162,8 @@ func (c *Client) Register(ctx context.Context) (string, error) {
 	if err := c.do(ctx, "POST", "/register", []byte("{}"), &r); err != nil {
 		return "", err
 	}
-	if r.Token == "" {
-		return "", errors.New("servidor não devolveu o token")
+	if !tokenPattern.MatchString(r.Token) {
+		return "", errors.New("servidor não devolveu um token válido")
 	}
 	return r.Token, nil
 }
@@ -111,8 +184,8 @@ func (c *Client) PairStart(ctx context.Context, current string) (string, time.Ti
 	if err := c.do(ctx, "POST", "/pair/start", body, &r); err != nil {
 		return "", time.Time{}, err
 	}
-	if r.Code == "" {
-		return "", time.Time{}, errors.New("servidor não devolveu o código")
+	if !codePattern.MatchString(r.Code) {
+		return "", time.Time{}, errors.New("servidor não devolveu um código válido")
 	}
 	return r.Code, r.ExpiresAt, nil
 }
