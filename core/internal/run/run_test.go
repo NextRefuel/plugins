@@ -39,6 +39,8 @@ type fakeServer struct {
 	used    bool
 	sent    []string
 	old     bool
+	// Versão mais nova dos plugins que o servidor informa ("" = servidor antigo).
+	latest string
 }
 
 func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +70,11 @@ func (f *fakeServer) handler(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		f.reports = append(f.reports, body)
-		json.NewEncoder(w).Encode(map[string]any{"status": "mudou", "phones": f.phones})
+		answer := map[string]any{"status": "mudou", "phones": f.phones}
+		if f.latest != "" {
+			answer["plugin_latest"] = f.latest
+		}
+		json.NewEncoder(w).Encode(answer)
 	case r.Method == "GET" && r.URL.Path == "/v2/phones" && authed:
 		phones := []map[string]any{}
 		for i := 0; i < f.phones; i++ {

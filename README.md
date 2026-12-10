@@ -19,7 +19,7 @@ Install the NextRefuel app on your phone first, then the plugin for each CLI you
 /plugin install nextrefuel@nextrefuel
 ```
 
-Restart Claude Code and run `/nextrefuel:init` to get the connection code. `/nextrefuel:devices` lists the phones connected to this computer.
+Restart Claude Code and run `/nextrefuel:init` to get the connection code. Claude Code does not update plugins like this one by itself unless you [turn auto-update on](#updates). `/nextrefuel:devices` lists the phones connected to this computer.
 
 Daily token totals are off by default. To turn them on, open `/plugin`, select NextRefuel and choose **Configure options**.
 
@@ -41,6 +41,33 @@ agy plugin install https://github.com/NextRefuel/plugins/tree/main/plugins/antig
 Open Antigravity and run `/nextrefuel:init` to get the connection code.
 
 Then, in the app, tap **Set up** on the provider and enter the code.
+
+## Updates
+
+When a new version is out, the plugin tells you at the start of a session, at most once a day for each CLI, and on the welcome screen. It learns the version number from the server's reply to your usage reports; it makes no extra connection. The notice is the plugin's own text with that number. In the Claude desktop app and in Antigravity, which do not show hook messages, the hook adds one line of context asking the assistant to pass the notice on to you, without running anything. The plugin never updates itself.
+
+To update, run in a terminal and then open a new session:
+
+- **Claude Code** (both commands, in this order; the second alone does not see new versions):
+
+  ```
+  claude plugin marketplace update nextrefuel
+  claude plugin update nextrefuel@nextrefuel
+  ```
+
+  To get updates automatically, open `/plugin` in Claude Code, go to **Marketplaces**, select `nextrefuel` and turn auto-update on.
+
+- **Codex**:
+
+  ```
+  codex plugin marketplace upgrade nextrefuel
+  ```
+
+- **Antigravity**: run the install command again; it replaces the installed version.
+
+  ```
+  agy plugin install https://github.com/NextRefuel/plugins/tree/main/plugins/antigravity
+  ```
 
 ## Languages
 
@@ -68,7 +95,7 @@ You can check the program in three ways:
 - **Release attestations.** Each version has a GitHub Release with the 6 programs, a `SHA256SUMS` file and a build provenance attestation signed by GitHub Actions, which links each program to the commit and workflow that built it. Check a release file, or the program the plugin downloaded (it is the same file), with the [GitHub CLI](https://cli.github.com/):
 
   ```
-  gh attestation verify ~/.nextrefuel/core/0.4.6/nextrefuel-core --repo NextRefuel/plugins
+  gh attestation verify ~/.nextrefuel/core/0.4.7/nextrefuel-core --repo NextRefuel/plugins
   ```
 
 ### What the hooks do
@@ -77,7 +104,7 @@ The hooks call `run.sh` (or `run.cmd` on Windows), which picks the program for y
 
 **Claude Code** ([`plugins/claude/hooks/hooks.json`](plugins/claude/hooks/hooks.json)):
 
-- **SessionStart**: starts a background read of your usage. While no phone is connected to this computer, it also gets a connection code from the NextRefuel server (the first time, this registers the computer with the server) and returns two things: the connection-code message, shown in the terminal, and one line of context for the assistant asking it to show that same message to you. The line of context is exactly: *"The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged:"* followed by the plugin's own message (for example *"NextRefuel: to follow your Claude usage on your phone, open the NextRefuel app and enter the code ... The code is valid until ..."*). It only relays that message; it asks for nothing else. Once a phone is connected, the hook adds nothing to the session (the message comes back only if every phone is later disconnected). If the server cannot be reached, the hook waits at most 4 seconds, adds nothing and does not try again for 15 minutes.
+- **SessionStart**: starts a background read of your usage. While no phone is connected to this computer, it also gets a connection code from the NextRefuel server (the first time, this registers the computer with the server) and returns two things: the connection-code message, shown in the terminal, and one line of context for the assistant asking it to show that same message to you. The line of context is exactly: *"The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged:"* followed by the plugin's own message (for example *"NextRefuel: to follow your Claude usage on your phone, open the NextRefuel app and enter the code ... The code is valid until ..."*). It only relays that message; it asks for nothing else. Once a phone is connected, the hook adds nothing to the session (the message comes back only if every phone is later disconnected), except the [new-version notice](#updates). If the server cannot be reached, the hook waits at most 4 seconds, adds nothing and does not try again for 15 minutes.
 - **UserPromptSubmit**: does nothing unless the prompt starts with `/nextrefuel:init`. In that case, in the terminal, it shows the welcome screen with the connection code (getting one from the server if needed). The prompt is only compared with that command; it is not stored or sent.
 - **Stop**: starts a background read of your usage after each reply.
 
@@ -101,8 +128,8 @@ Reads start only after this computer has been registered with the NextRefuel ser
 
 Everything is in `~/.nextrefuel/`. On macOS and Linux its folders and files are created readable only by you (permissions 0700 and 0600). It contains:
 
-- `machine.json`: the connection state (server address, when the computer was connected, how many phones are connected, the open connection code).
-- `state/`: for each CLI, when it was last read and sent, the last values sent, the CLI program that answered and the last error.
+- `machine.json`: the connection state (server address, when the computer was connected, how many phones are connected, the open connection code, the newest plugin version).
+- `state/`: for each CLI, when it was last read and sent, the last values sent, the CLI program that answered and the last error, and when the new-version notice was last shown.
 - `settings.json`: whether Claude Code daily token totals are on.
 - `core/<version>/`: the downloaded core program and a file marking that its hash was checked.
 - `log/core.log`: a short log of reads and sends (at most 5 files of 256 KB). It never contains the token, conversations or project paths. `log/launcher.log` records download problems.
@@ -135,7 +162,7 @@ go test ./...
 ./build.sh                 # all 6 targets into dist/, or ./build.sh windows/amd64
 ```
 
-A full `build.sh` also rewrites every `core.lock`. Commit them with the source change: the CI check fails if they do not match a rebuild. Each core change needs a new `Version` in `core/internal/run/run.go`; a published release is never replaced. To publish, push the tag `v` + `Version` (for example `v0.4.0`) and wait for the release before pushing `main`, so users who update never find a missing release.
+A full `build.sh` also rewrites every `core.lock`. Commit them with the source change: the CI check fails if they do not match a rebuild. Each core change needs a new `Version` in `core/internal/run/run.go`; a published release is never replaced. To publish, push the tag `v` + `Version` (for example `v0.4.0`) and wait for the release before pushing `main`, so users who update never find a missing release. Then set `PLUGIN_LATEST` on the server, which turns on the new-version notice.
 
 ## Support, license and privacy
 

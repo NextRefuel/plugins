@@ -39,6 +39,13 @@ var brandRGB = map[string][3]int{"claude": {0xD9, 0x77, 0x57}, "gemini": {0x6B, 
 // app de desktop do Claude não mostra essas mensagens: lá o texto vai pela resposta.
 func terminal() bool { return os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "cli" }
 
+// desktop diz se a CLI roda no app de desktop do Claude.
+func desktop() bool { return os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop" }
+
+// scripted diz se o Claude Code foi chamado por um programa (claude -p, SDK): não há quem
+// leia um aviso, e o texto poderia parar na saída de outra ferramenta.
+func scripted() bool { return strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk") }
+
 // initCommand é como cada CLI chama as boas-vindas: comando no Claude Code, skill no
 // Antigravity (/plugin:skill) e no Codex ($plugin:skill).
 var initCommand = map[string]string{"claude": "/nextrefuel:init", "gemini": "/nextrefuel:init", "codex": "$nextrefuel:init"}
@@ -73,6 +80,8 @@ type welcomeInfo struct {
 	// daqui (o motivo de não precisar de código).
 	phones []server.Phone
 	others []string
+	// latest: a versão mais nova do plugin, se esta já não for a mais nova.
+	latest string
 }
 
 func loadWelcome(provider string, another bool, timeout time.Duration) (welcomeInfo, error) {
@@ -81,7 +90,7 @@ func loadWelcome(provider string, another bool, timeout time.Duration) (welcomeI
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	w := welcomeInfo{provider: provider, pt: portuguese()}
+	w := welcomeInfo{provider: provider, pt: portuguese(), latest: newVersion()}
 	// Já conectado: não gera código. Um código na tela, com o uso já chegando ao celular,
 	// passava a impressão de que qualquer um conectava sem código.
 	if phones := connectedPhones(ctx); len(phones) > 0 && !another {
@@ -158,6 +167,17 @@ func Welcome(provider string, another bool, stdout io.Writer) error {
 // welcomeLines é o texto das boas-vindas, linha a linha. paint pinta trechos na cor do
 // provedor e bold destaca o título; no Markdown os dois só marcam.
 func welcomeLines(w welcomeInfo, paint, bold func(string) string) []string {
+	lines := mainLines(w, paint, bold)
+	if w.latest != "" {
+		lines = append(lines, "", fmt.Sprintf(map[bool]string{
+			true:  "Versão nova do plugin (%s). Como atualizar: %s",
+			false: "New plugin version (%s). How to update: %s",
+		}[w.pt], w.latest, updatePage))
+	}
+	return lines
+}
+
+func mainLines(w welcomeInfo, paint, bold func(string) string) []string {
 	if len(w.phones) > 0 {
 		return connectedLines(w, paint, bold)
 	}

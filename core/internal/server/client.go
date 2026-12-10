@@ -86,8 +86,9 @@ func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastRe
 
 // Formatos do que o servidor devolve. Nada fora disso chega à tela nem ao modelo de IA.
 var (
-	codePattern  = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
-	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{20,200}$`)
+	codePattern    = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
+	tokenPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{20,200}$`)
+	versionPattern = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 )
 
 // CleanName deixa o nome de um celular só com letras, números, espaço e pontuação simples,
@@ -207,11 +208,17 @@ func (c *Client) PairStart(ctx context.Context, current string) (string, time.Ti
 type ReportResult struct {
 	Status string `json:"status"`
 	Phones int    `json:"phones"`
+	// PluginLatest é a versão mais nova dos plugins, para o aviso de atualização; "" se o
+	// servidor não informa.
+	PluginLatest string `json:"plugin_latest"`
 }
 
 func (c *Client) Report(ctx context.Context, body []byte) (ReportResult, error) {
 	var r ReportResult
 	err := c.do(ctx, "POST", "/v2/reports", body, &r)
+	if !versionPattern.MatchString(r.PluginLatest) {
+		r.PluginLatest = ""
+	}
 	return r, err
 }
 

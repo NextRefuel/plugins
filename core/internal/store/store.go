@@ -47,6 +47,7 @@ type Machine struct {
 	CodeExpiresAt time.Time `json:"code_expires_at,omitempty"`
 	CodeCheckedAt time.Time `json:"code_checked_at,omitempty"` // quando o servidor deu ou confirmou o código
 	RetryAfter    time.Time `json:"retry_after,omitempty"`     // não esperar o servidor antes disso
+	PluginLatest  string    `json:"plugin_latest,omitempty"`   // versão mais nova dos plugins, segundo o último envio
 }
 
 // Provider é o estado de leitura de um provedor nesta máquina.
@@ -105,6 +106,26 @@ func LoadProvider(name string) Provider {
 }
 
 func SaveProvider(name string, p Provider) error { return save(path("state", name+".json"), p) }
+
+// Once diz se algo que só deve acontecer de tempos em tempos pode acontecer agora, e anota a
+// vez (a data de um arquivo vazio em state/). Se não dá para anotar, não acontece: melhor
+// calar do que repetir em toda sessão.
+func Once(name string, every time.Duration) bool {
+	file := path("state", name)
+	if st, err := os.Stat(file); err == nil {
+		if age := time.Since(st.ModTime()); age >= 0 && age < every {
+			return false
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return false
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		return false
+	}
+	now := time.Now()
+	return os.Chtimes(file, now, now) == nil
+}
 
 // LoadSettings devolve as opções gravadas; sem arquivo, tudo desligado.
 func LoadSettings() Settings {

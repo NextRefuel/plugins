@@ -23,7 +23,7 @@ import (
 )
 
 // Version é a versão do núcleo e do plugin (SemVer), enviada em source.plugin.
-var Version = "0.4.6"
+var Version = "0.4.7"
 
 const (
 	// MinInterval é o intervalo mínimo entre leituras de um provedor (decisão de 05/12/2026).
@@ -75,20 +75,15 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 	switch hookEvent(raw) {
 	case "SessionStart":
 		if msg := connectionMessage(provider); msg != "" {
-			relay := "The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged: " + msg
-			if provider == "gemini" {
-				// O Antigravity não mostra mensagem ao usuário: o texto entra como mensagem
-				// de sistema na conversa, para o agente repassá-lo.
-				json.NewEncoder(stdout).Encode(map[string]any{
-					"injectSteps": []any{map[string]any{"systemMessage": map[string]string{"systemMessage": relay}}},
-				})
-			} else {
-				// systemMessage aparece no terminal; o app de desktop não mostra essa
-				// mensagem, então o mesmo texto vai também como contexto, para o Claude.
-				json.NewEncoder(stdout).Encode(map[string]any{
-					"systemMessage":      msg,
-					"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": relay},
-				})
+			sessionMessage(stdout, provider, msg, "The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged: "+msg)
+		} else if provider != "claude" || !scripted() {
+			if msg := updateNotice(provider); msg != "" {
+				relay := ""
+				if provider == "gemini" || provider == "claude" && desktop() {
+					// Só onde a CLI não mostra a mensagem do gancho.
+					relay = "A new version of the NextRefuel plugin is available. At the end of your first reply of this session, pass the following line on to the user, on its own line and unchanged; do not run the commands yourself: " + msg
+				}
+				sessionMessage(stdout, provider, msg, relay)
 			}
 		}
 		spawn(provider, "session_start")
@@ -122,6 +117,26 @@ func Hook(provider string, stdin io.Reader, stdout io.Writer) {
 	case "Stop":
 		spawn(provider, "stop")
 	}
+}
+
+// sessionMessage mostra uma mensagem no começo da sessão. relay, se não for "", é o pedido
+// para o modelo repassá-la ao usuário.
+func sessionMessage(stdout io.Writer, provider, msg, relay string) {
+	if provider == "gemini" {
+		// O Antigravity não mostra mensagem ao usuário: o texto entra como mensagem de
+		// sistema na conversa, para o agente repassá-lo.
+		json.NewEncoder(stdout).Encode(map[string]any{
+			"injectSteps": []any{map[string]any{"systemMessage": map[string]string{"systemMessage": relay}}},
+		})
+		return
+	}
+	// systemMessage aparece no terminal; o app de desktop não mostra essa mensagem, então o
+	// mesmo texto vai também como contexto, para o Claude.
+	out := map[string]any{"systemMessage": msg}
+	if relay != "" {
+		out["hookSpecificOutput"] = map[string]string{"hookEventName": "SessionStart", "additionalContext": relay}
+	}
+	json.NewEncoder(stdout).Encode(out)
 }
 
 // hookString lê um campo de texto da entrada do gancho.
@@ -511,7 +526,7 @@ func Report(provider string, force bool) error {
 	sent := report.Snapshot(r, readAt)
 	st.Seq, st.LastSentAt, st.LastSent, st.LastError = r.Seq, time.Now(), &sent, ""
 	store.SaveProvider(provider, st)
-	m.Phones, m.PhonesKnown = res.Phones, true
+	m.Phones, m.PhonesKnown, m.PluginLatest = res.Phones, true, res.PluginLatest
 	if res.Phones > 0 {
 		m.Code, m.CodeExpiresAt = "", time.Time{}
 	}
@@ -561,6 +576,11 @@ func Status(stdout io.Writer) error {
 		fmt.Fprintln(stdout, "conexão: este computador não está conectado")
 		fmt.Fprintln(stdout, tokenTotalsLine())
 		return nil
+	}
+	if latest := newVersion(); latest != "" {
+		fmt.Fprintf(stdout, "versão: %s (há uma mais nova, %s: %s)\n", Version, latest, updatePage)
+	} else {
+		fmt.Fprintf(stdout, "versão: %s\n", Version)
 	}
 	fmt.Fprintf(stdout, "conexão: conectado desde %s\nservidor: %s\n", m.ConnectedAt.Local().Format("02/01/2006 15:04"), server.URL(m.Server))
 	if m.PhonesKnown {

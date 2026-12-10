@@ -30,7 +30,7 @@ Each computer is connected once. If NextRefuel's Codex or Antigravity plugin alr
 
 **Hooks** ([`hooks/hooks.json`](hooks/hooks.json)) run `run.sh` with `sh`:
 
-- **SessionStart**: starts a background read of your usage. While no phone is connected to this computer, it gets a connection code from the NextRefuel server (the first time, this registers the computer) and returns the connection-code message for the terminal plus one line of context asking Claude to show you that same message: *"The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged:"* followed by the message. It asks for nothing else, and it stops once a phone is connected.
+- **SessionStart**: starts a background read of your usage. While no phone is connected to this computer, it gets a connection code from the NextRefuel server (the first time, this registers the computer) and returns the connection-code message for the terminal plus one line of context asking Claude to show you that same message: *"The NextRefuel plugin is waiting for a phone to connect. In your first reply of this session, pass the following line on to the user, on its own line and unchanged:"* followed by the message. It asks for nothing else, and it stops once a phone is connected. After that, the only message is the [new-version notice](https://github.com/NextRefuel/plugins#updates), at most once a day.
 - **UserPromptSubmit**: does nothing unless the prompt starts with `/nextrefuel:init`; then it shows the welcome screen in the terminal. The prompt is only compared with that command; it is not stored or sent.
 - **Stop**: starts a background read of your usage after each reply.
 
